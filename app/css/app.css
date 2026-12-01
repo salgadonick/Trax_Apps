@@ -193,6 +193,7 @@ body.driving { position: fixed; inset: 0; overflow: hidden; }          /* no pag
 
 /* ---- X2 dual-motor dashboard (data-dash="x2") ---- */
 .hero.state-SERVICE { background: var(--warn-bg); border-color: transparent; }
+.hero.state-SLEEP { background: var(--info-bg); border-color: transparent; }
 .x2-tracks { display: grid; gap: 6px; margin: 6px 0; }
 .x2-track { display: grid; grid-template-columns: 44px 1fr 92px; gap: 8px; align-items: center; }
 .x2-track span { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
