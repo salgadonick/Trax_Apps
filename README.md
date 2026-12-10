@@ -8,11 +8,13 @@ site that talks to its machine over Bluetooth Low Energy from the browser
 This repo is a **published copy**. The source of truth is the shared
 `Trax_Bridge` repository (`web/`), which publishes here with a script; the
 protocol each dashboard speaks is documented in that machine's firmware
-repository. Do not edit the app folders in this repo.
+repository. Do not edit the app folders in this repo, except `brushed-mc/`, which has no
+other source and is edited here.
 
 | App | URL | Source | Machines |
 |---|---|---|---|
 | Trax machine app | [`app/`](https://salgadonick.github.io/Trax_Apps/app/) | `Trax_Bridge` → `web/` | GSE tugs with the Trax tiller-handle logic board, and X2 dual-motor machines with the X2 logic board. The app recognises the unit from its `ID` line and loads the matching dashboard, so it is the one to install for any machine until a machine ships with its own. |
+| Brushed motor controller monitor | [`brushed-mc/`](https://salgadonick.github.io/Trax_Apps/brushed-mc/) | `Trax_Apps` → `brushed-mc/` (edited there; the publish script leaves it alone) | The brushed motor controller board (`MCU-boards` → `brushed_MotorController`) through its ESP32 BLE bridge (`firmware/ble_bridge`, advertises `TraxMC-xxxx`): live telemetry, log and telemetry CSV, tuning (`$get`/`$set`, profiles), reset. The phone side of `tools/monitor.py --ble`. The bridge's link key is typed on the phone and kept in its browser only. |
 
 The app lived at `gse/` first (the GSE tug was the first machine). That
 address now redirects to `app/`; a home-screen app installed from the old

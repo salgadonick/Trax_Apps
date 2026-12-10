@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101418">
+<title>Trax MC monitor</title>
+<style>
+  :root {
+    --bg: #101418; --panel: #182028; --line: #2a3440; --text: #e6edf3; --dim: #8b98a5;
+    --ok: #3fb950; --warn: #d29922; --bad: #f85149; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg);
+    padding: calc(env(safe-area-inset-top) + 8px) 12px 8px; border-bottom: 1px solid var(--line); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; flex: 1; }
+  .pill { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: var(--line); color: var(--dim); }
+  .pill.ok { background: #1f3d2a; color: var(--ok); }
+  .pill.warn { background: #3d3418; color: var(--warn); }
+  .pill.bad { background: #3d1d1f; color: var(--bad); }
+  button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 12px; }
+  button.primary { background: #1f6feb; border-color: #1f6feb; }
+  button.rec { background: #3d1d1f; border-color: var(--bad); color: var(--bad); }
+  button:disabled { opacity: .45; }
+  input, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 8px; min-width: 0; }
+  nav { display: flex; gap: 6px; margin-top: 8px; }
+  nav button { flex: 1; padding: 6px; }
+  nav button.on { border-color: var(--accent); color: var(--accent); }
+  main { padding: 10px 12px calc(env(safe-area-inset-bottom) + 20px); }
+  section { display: none; }
+  section.on { display: block; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+  .card h2 { font-size: 13px; color: var(--dim); margin: 0 0 6px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tile { background: var(--bg); border-radius: 8px; padding: 6px 8px; }
+  .tile .k { font-size: 11px; color: var(--dim); }
+  .tile .v { font-size: 20px; font-variant-numeric: tabular-nums; }
+  .tile .u { font-size: 12px; color: var(--dim); margin-left: 2px; }
+  .big { font-size: 26px; font-weight: 600; }
+  .state-IDLE { color: var(--dim); } .state-RUN, .state-DRIVE { color: var(--ok); }
+  .state-FAULT { color: var(--bad); } .state-BOOT { color: var(--warn); }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; font-size: 13px; }
+  .kv .k { color: var(--dim); }
+  .mono { font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  #console { max-height: 55vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+  #console .t { color: var(--dim); }
+  #console .esp { color: var(--accent); }
+  #console .tune { color: var(--ok); }
+  #console .warn { color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { padding: 5px 4px; border-bottom: 1px solid var(--line); text-align: left; }
+  th { color: var(--dim); font-weight: 600; font-size: 12px; }
+  td.changed { color: var(--warn); }
+  td input { width: 82px; }
+  .note { font-size: 12px; color: var(--dim); }
+  .grow { flex: 1; }
+  details summary { color: var(--dim); font-size: 13px; }
+  #msg { font-size: 13px; color: var(--warn); min-height: 1.2em; margin-top: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>Trax MC monitor</h1>
+    <span id="link" class="pill">not linked</span>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="btnConnect" class="primary">Connect</button>
+    <button id="btnRec">Log</button>
+    <span id="recInfo" class="note grow"></span>
+  </div>
+  <div id="msg"></div>
+  <nav>
+    <button data-tab="live" class="on">Live</button>
+    <button data-tab="tune">Tune</button>
+    <button data-tab="console">Console</button>
+    <button data-tab="setup">Setup</button>
+  </nav>
+</header>
+
+<main>
+<section id="tab-live" class="on">
+  <div class="card">
+    <div class="row">
+      <span id="vState" class="big">—</span>
+      <span class="grow"></span>
+      <span id="vAge" class="note"></span>
+    </div>
+    <div class="row note" style="margin-top:2px">
+      <span>fault <b id="vFault">—</b></span>
+      <span>t <span id="vT">—</span> s</span>
+      <span id="vTuned"></span>
+    </div>
+  </div>
+  <div class="card tiles">
+    <div class="tile"><div class="k">Throttle</div><span class="v" id="vThr">—</span><span class="u">%</span></div>
+    <div class="tile"><div class="k">Duty</div><span class="v" id="vDuty">—</span><span class="u">%</span></div>
+    <div class="tile"><div class="k">Current</div><span class="v" id="vI">—</span><span class="u">A</span></div>
+    <div class="tile"><div class="k">Bus</div><span class="v" id="vBus">—</span><span class="u">V</span></div>
+    <div class="tile"><div class="k">Temp</div><span class="v" id="vTemp">—</span><span class="u">°C</span></div>
+    <div class="tile"><div class="k">Brake</div><span class="v" id="vBrk">—</span><span class="u">%</span></div>
+  </div>
+  <div class="card">
+    <h2>Details</h2>
+    <div class="kv mono" id="details"></div>
+  </div>
+  <div class="card">
+    <h2>Controller</h2>
+    <div class="row">
+      <button id="btnBoot">Boot report</button>
+      <button id="btnStatus">Status line</button>
+      <button id="btnReset">Reset</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input id="markText" class="grow" placeholder="note for the log">
+      <button id="btnMark">Mark</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Boot report</h2>
+    <div class="kv mono" id="boot"><span class="k">—</span><span>press Boot report</span></div>
+  </div>
+</section>
+
+<section id="tab-tune">
+  <div class="card">
+    <div class="row">
+      <button id="btnGet" class="primary">Read values</button>
+      <button id="btnDefaults">Defaults</button>
+      <span class="grow"></span>
+    </div>
+    <p class="note">Changes are accepted only while the controller is disarmed (BOOT, IDLE, FAULT), live in RAM and are
+      lost at its reset. Values in amber differ from config.h.</p>
+    <table>
+      <thead><tr><th>name</th><th>value</th><th></th></tr></thead>
+      <tbody id="tuneRows"><tr><td colspan="3" class="note">Read values to list them.</td></tr></tbody>
+    </table>
+  </div>
+  <div class="card">
+    <h2>Profiles</h2>
+    <div class="row">
+      <button id="btnSaveProfile">Save profile</button>
+      <label class="row"><button id="btnLoadProfile">Apply profile…</button></label>
+      <input id="profileFile" type="file" accept=".txt,text/plain" hidden>
+    </div>
+    <p class="note">Same format as firmware/profiles/*.txt: one <span class="mono">name = value</span> per line.</p>
+  </div>
+</section>
+
+<section id="tab-console">
+  <div class="card">
+    <div class="row">
+      <label class="note"><input type="checkbox" id="showRun"> telemetry lines</label>
+      <span class="grow"></span>
+      <button id="btnClear">Clear</button>
+    </div>
+    <div id="console" class="mono" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:8px">
+      <input id="cmdLine" class="grow mono" placeholder="$get  /  #esp status" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button id="btnSend">Send</button>
+    </div>
+    <p class="note">$ lines go through the tuning check first. Single keys (b, s, ?) are sent as typed.</p>
+  </div>
+</section>
+
+<section id="tab-setup">
+  <div class="card">
+    <h2>Bridge</h2>
+    <div class="row">
+      <label class="note" for="key">Link key</label>
+      <input id="key" class="grow mono" type="password" autocomplete="off" placeholder="LINK_KEY of the bridge sketch">
+    </div>
+    <p class="note">Stored on this phone only. The bridge forwards nothing until it hears it.</p>
+    <div class="row">
+      <button id="btnEspStatus">Bridge status</button>
+      <button id="btnDisconnect">Disconnect</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>About</h2>
+    <p class="note">Talks to the ESP32 BLE bridge (TraxMC-xxxx, Nordic UART Service) of the brushed motor controller,
+      the phone counterpart of tools/monitor.py --ble. Needs a browser with Web Bluetooth: Bluefy on iPhone,
+      Chrome on Android or a laptop. Logs are kept in memory while recording; save them before closing the page.</p>
+    <p class="note" id="support"></p>
+  </div>
+</section>
+</main>
+
+<script>
+"use strict";
+const NUS = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";   // we write here
+const NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";   // notifications from the bridge
+const CSV_COLUMNS = ["pc_time", "t_ms", "state", "fault", "duty", "side", "I", "lim", "regen", "bus", "up", "lo",
+  "thr", "thr_mv", "brk", "brk_ma", "T", "in", "moe", "brk_flag", "trip", "tuned", "note"];
+const CSV_SECOND = { thr: "thr_mv", brk: "brk_ma" };
+const RE_FIRMWARE = /^Trax brushed motor controller, firmware (\S+)/;
+const RE_BOOT = /^(board|built|reset cause|BOOT0 pin|ADC init|at entry|clock|VREFINT|speed mode|pack|break test|hw trip|tune):\s+(.*)$/;
+const RE_TUNE_VALUE = /^tune (\w+)=(-?\d+) default=(-?\d+)(?: min=(-?\d+) max=(-?\d+))?/;
+const RE_TUNE_DONE = /^tune (ok|refused|error)\b/;
+
+const $ = id => document.getElementById(id);
+const st = {
+  device: null, rx: null, wantLink: false, linked: false, partial: "",
+  firmware: null, boot: {}, inBoot: false, tuneSeen: false, boots: 0,
+  tune: {}, run: null, runAt: 0,
+  rec: null,                  // { started, log: [], csv: [] }
+  note: "",
+  pendingTune: [],            // $ lines held until the image is known to take them
+  bootAskedAt: 0,
+  profile: null,              // { name, queue, ok, total, waitingSince }
+  tuneReply: null,
+};
+
+/* ---- link ------------------------------------------------------------------ */
+function setLink(text, cls) { const p = $("link"); p.textContent = text; p.className = "pill " + (cls || ""); }
+function say(text) { $("msg").textContent = text; if (text) setTimeout(() => { if ($("msg").textContent === text) $("msg").textContent = ""; }, 6000); }
+
+let writeChain = Promise.resolve();
+function write(text) {
+  if (!st.rx || !st.linked && !text.startsWith("#esp hello")) { say("not linked"); return false; }
+  const data = new TextEncoder().encode(text);
+  const rx = st.rx;
+  writeChain = writeChain.then(() => (rx.writeValueWithResponse ? rx.writeValueWithResponse(data) : rx.writeValue(data)))
+    .catch(e => say("write failed: " + e.message));
+  return true;
+}
+
+async function connect() {
+  if (!navigator.bluetooth) { say("This browser has no Web Bluetooth: open the page in Bluefy."); return; }
+  if (!$("key").value) { showTab("setup"); say("Enter the bridge's link key first."); return; }
+  try {
+    st.device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: "TraxMC-" }], optionalServices: [NUS] });
+  } catch (e) { say(e.message); return; }
+  st.device.addEventListener("gattserverdisconnected", onDisconnected);
+  st.wantLink = true;
+  link();
+}
+
+async function link() {
+  if (!st.device || !st.wantLink) return;
+  setLink("linking " + st.device.name, "warn");
+  try {
+    const server = await st.device.gatt.connect();
+    const svc = await server.getPrimaryService(NUS);
+    const tx = await svc.getCharacteristic(NUS_TX);
+    st.rx = await svc.getCharacteristic(NUS_RX);
+    tx.addEventListener("characteristicvaluechanged", ev => onBytes(ev.target.value));
+    await tx.startNotifications();
+    st.partial = "";
+    write("#esp hello " + $("key").value);
+    st.linked = true;
+    setLink(st.device.name, "ok");
+    logLine("# BLE linked " + st.device.name);
+  } catch (e) {
+    setLink("retrying", "bad");
+    setTimeout(link, 2000);
+  }
+}
+
+function onDisconnected() {
+  if (st.linked) logLine("# BLE link lost");
+  st.linked = false;
+  st.rx = null;
+  if (st.wantLink) { setLink("lost, retrying (bridge keeps recording)", "bad"); setTimeout(link, 1000); }
+  else setLink("not linked");
+}
+
+function disconnect() {
+  st.wantLink = false;
+  if (st.device && st.device.gatt.connected) st.device.gatt.disconnect();
+  setLink("not linked");
+}
+
+/* ---- lines -------------------------------------------------------------- */
+const decoder = new TextDecoder();
+function onBytes(dv) {
+  st.partial += decoder.decode(dv, { stream: true });
+  let i;
+  while ((i = st.partial.indexOf("\n")) >= 0) {
+    const line = st.partial.slice(0, i).replace(/\r$/, "");
+    st.partial = st.partial.slice(i + 1);
+    feedLine(line);
+  }
+}
+
+function parseRun(line) {
+  const m = /^run t=(\d+) (\w+) (.*)$/.exec(line);
+  if (!m) return null;
+  const row = { t_ms: m[1], state: m[2] };
+  const rest = m[3];
+  const f = /fault=(\S+)/.exec(rest); row.fault = f ? f[1] : "";
+  const inb = /\bin=([01]+)/.exec(rest); row.in = inb ? inb[1] : "";
+  for (const kv of rest.matchAll(/(\w+)=(-?\d+)(?:\/(-?\d+))?/g)) {
+    if (kv[1] === "in") continue;
+    row[kv[1]] = kv[2];
+    if (kv[3] !== undefined && CSV_SECOND[kv[1]]) row[CSV_SECOND[kv[1]]] = kv[3];
+  }
+  return row;
+}
+
+function feedLine(line) {
+  logLine(line);
+  if (line.trim() === "") return;
+  const run = parseRun(line);
+  if (run) {
+    st.run = run; st.runAt = Date.now();
+    if (st.rec) { st.rec.csv.push(Object.assign({ pc_time: new Date().toISOString(), note: st.note }, run)); st.note = ""; }
+    if ($("showRun").checked) consoleLine(line, "");
+    renderRun();
+    return;
+  }
+  if (line.startsWith("tune ")) st.tuneSeen = true;
+  let m;
+  if ((m = RE_FIRMWARE.exec(line))) {
+    st.firmware = m[1]; st.boot = {}; st.inBoot = true; st.tuneSeen = false; st.boots++;
+    consoleLine(line, "warn");
+    renderBoot();
+    return;
+  }
+  if ((m = RE_BOOT.exec(line))) {
+    st.boot[m[1]] = m[2];
+    consoleLine(line, "");
+    renderBoot();
+    checkPending();
+    return;
+  }
+  if (/^(Run image:|Bench mode:|name {5}counts)/.test(line)) {
+    st.inBoot = false;
+    consoleLine(line, "");
+    checkPending();
+    return;
+  }
+  if ((m = RE_TUNE_VALUE.exec(line))) {
+    st.tune[m[1]] = { v: +m[2], d: +m[3], min: m[4] !== undefined ? +m[4] : null, max: m[5] !== undefined ? +m[5] : null };
+    return;
+  }
+  if (line === "tune end") { renderTune(); consoleLine(line, "tune"); return; }
+  if ((m = RE_TUNE_DONE.exec(line))) {
+    st.tuneReply = line;
+    const ok = /^tune ok (\w+)=(-?\d+)$/.exec(line);
+    if (ok && st.tune[ok[1]]) st.tune[ok[1]].v = +ok[2];
+    else if (line === "tune ok defaults") for (const k in st.tune) st.tune[k].v = st.tune[k].d;
+    renderTune();
+    consoleLine(line, m[1] === "ok" ? "tune" : "warn");
+    if (m[1] !== "ok" && !st.profile) say(line);
+    pumpProfile();
+    return;
+  }
+  consoleLine(line, line.startsWith("# esp") ? "esp" : "");
+  if (line.startsWith("# esp")) say(line.slice(6));
+}
+
+/* ---- tuning guard: an image without tuning reads $ lines as keys --------- */
+function tuning() {
+  if ("tune" in st.boot || st.tuneSeen) return true;
+  if (st.firmware && !st.inBoot) return false;
+  return null;
+}
+function sendTune(line) {
+  const ok = tuning();
+  if (ok === true) return write(line);
+  if (ok === false) { say(`firmware ${st.firmware} has no tuning: flash the run image 0.4.1 or later`); return false; }
+  st.pendingTune.push({ line, at: Date.now() });
+  askBoot();
+  say("checking the firmware first (boot report)…");
+  return true;
+}
+function askBoot() {   // b is harmless on every image
+  if (Date.now() - st.bootAskedAt > 3000) { st.bootAskedAt = Date.now(); write("b"); }
+}
+function checkPending() {
+  pumpProfile();
+  if (!st.pendingTune.length) return;
+  const ok = tuning();
+  if (ok === null) return;
+  const lines = st.pendingTune; st.pendingTune = [];
+  if (ok) lines.forEach(p => write(p.line));
+  else say(`firmware ${st.firmware} has no tuning: not sent`);
+}
+setInterval(() => {
+  const now = Date.now();
+  if (st.pendingTune.length && now - st.pendingTune[0].at > 5000) { st.pendingTune = []; say("no boot report came back: not sent"); }
+  if (st.profile && st.profile.waitingSince && now - st.profile.waitingSince > 2000) {
+    consoleLine("profile: no reply from the board", "warn"); st.profile.waitingSince = 0; pumpProfile();
+  }
+  if (st.profile && !st.profile.waitingSince) pumpProfile();
+  renderAge();
+}, 500);
+
+/* ---- profiles ---------------------------------------------------------- */
+function parseProfile(text) {
+  const out = [];
+  text.split(/\r?\n/).forEach((raw, n) => {
+    const line = raw.split("#")[0].trim();
+    if (!line) return;
+    const m = /^(\w+)\s*[=\s]\s*(-?\d+)$/.exec(line);
+    if (!m) throw new Error(`line ${n + 1}: expected 'name = value'`);
+    out.push([m[1], +m[2]]);
+  });
+  return out;
+}
+function startProfile(name, values) {
+  st.profile = { name, queue: values.slice(), ok: 0, total: values.length, waitingSince: 0, heldSince: Date.now() };
+  consoleLine(`profile ${name}: sending ${values.length} values`, "tune");
+  pumpProfile();
+}
+function pumpProfile() {
+  const p = st.profile;
+  if (!p) return;
+  if (p.waitingSince && st.tuneReply) { p.ok += st.tuneReply.startsWith("tune ok"); p.waitingSince = 0; }
+  if (p.waitingSince) return;
+  const ok = tuning();
+  if (ok === false) { say(`profile ${p.name} not sent: this image has no tuning`); st.profile = null; return; }
+  if (ok === null) {                            // the boot report's end pumps again
+    if (Date.now() - p.heldSince > 5000) { say(`profile ${p.name} not sent: no boot report came back`); st.profile = null; return; }
+    askBoot(); return;
+  }
+  if (p.queue.length) {
+    const [n, v] = p.queue.shift();
+    st.tuneReply = null; p.waitingSince = Date.now();
+    write(`$set ${n} ${v}\n`);
+    return;
+  }
+  const done = `profile ${p.name}: ${p.ok} of ${p.total} values set`;
+  consoleLine(done, p.ok === p.total ? "tune" : "warn"); say(done);
+  st.note = st.note || done;
+  st.profile = null;
+}
+
+/* ---- recording ---------------------------------------------------------- */
+let wakeLock = null;
+function logLine(line) {
+  if (st.rec) st.rec.log.push(new Date().toISOString().slice(11, 23) + "  " + line);
+}
+async function toggleRec() {
+  if (!st.rec) {
+    st.rec = { started: new Date(), log: [], csv: [] };
+    $("btnRec").className = "rec"; $("btnRec").textContent = "Stop log";
+    try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) { /* not supported */ }
+    renderRecInfo();
+    return;
+  }
+  const rec = st.rec; st.rec = null;
+  $("btnRec").className = ""; $("btnRec").textContent = "Log";
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  const stamp = rec.started.toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+  const csv = [CSV_COLUMNS.join(",")].concat(rec.csv.map(r => CSV_COLUMNS.map(c => r[c] ?? "").join(","))).join("\n") + "\n";
+  await saveFiles([
+    new File([rec.log.join("\n") + "\n"], `monitor-${stamp}.log`, { type: "text/plain" }),
+    new File([csv], `monitor-${stamp}-run.csv`, { type: "text/csv" }),
+  ]);
+  renderRecInfo();
+}
+async function saveFiles(files) {
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files, title: files[0].name }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  for (const f of files) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(f); a.download = f.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+}
+function renderRecInfo() {
+  $("recInfo").textContent = st.rec
+    ? `logging: ${st.rec.log.length} lines, ${st.rec.csv.length} rows, ${Math.round((Date.now() - st.rec.started) / 1000)} s`
+    : "";
+}
+
+/* ---- rendering -------------------------------------------------------- */
+const fmt = (v, div, dp) => (v === undefined || v === "" ? "—" : (v / div).toFixed(dp));
+function renderRun() {
+  const r = st.run;
+  $("vState").textContent = r.state; $("vState").className = "big state-" + r.state;
+  $("vFault").textContent = r.fault; $("vFault").style.color = r.fault === "none" ? "" : "var(--bad)";
+  $("vT").textContent = fmt(r.t_ms, 1000, 1);
+  $("vTuned").textContent = r.tuned ? `TUNED ${r.tuned}` : "";
+  $("vTuned").style.color = "var(--warn)";
+  $("vThr").textContent = fmt(r.thr, 10, 0);
+  $("vDuty").textContent = fmt(r.duty, 10, 0);
+  $("vI").textContent = fmt(r.I, 1000, 1);
+  $("vBus").textContent = fmt(r.bus, 1000, 2);
+  $("vTemp").textContent = fmt(r.T, 10, 1);
+  $("vBrk").textContent = fmt(r.brk, 10, 0);
+  const d = [
+    ["side", r.side], ["limit", `${r.lim} mA`], ["regen", `${r.regen} mA`],
+    ["bus halves", `${r.up} / ${r.lo} mV`], ["throttle", `${r.thr_mv} mV`], ["brake coil", `${r.brk_ma} mA`],
+    ["inputs", `${r.in}  (E T1 T2 GD REV)`], ["moe / break", `${r.moe} / ${r.brk_flag}`], ["hw trip", r.trip],
+  ];
+  $("details").innerHTML = d.map(([k, v]) => `<span class="k">${k}</span><span>${esc(v ?? "—")}</span>`).join("");
+  renderAge();
+  if (st.rec) renderRecInfo();
+}
+function renderAge() {
+  if (!st.runAt) return;
+  const s = (Date.now() - st.runAt) / 1000;
+  $("vAge").textContent = s < 1.5 ? "live" : `${s.toFixed(0)} s ago`;
+  $("vAge").style.color = s < 1.5 ? "var(--ok)" : "var(--warn)";
+}
+function renderBoot() {
+  const rows = [["firmware", st.firmware]].concat(Object.entries(st.boot));
+  $("boot").innerHTML = rows.map(([k, v]) => `<span class="k">${esc(k)}</span><span>${esc(v)}</span>`).join("");
+}
+function renderTune() {
+  const names = Object.keys(st.tune);
+  if (!names.length) return;
+  $("tuneRows").innerHTML = names.map(n => {
+    const t = st.tune[n];
+    const range = t.min !== null ? `${t.min}..${t.max}` : "";
+    return `<tr><td class="${t.v !== t.d ? "changed" : ""}">${esc(n)}<div class="note">default ${t.d} ${range}</div></td>
+      <td><input inputmode="numeric" data-name="${esc(n)}" value="${t.v}"></td>
+      <td><button data-set="${esc(n)}">Set</button></td></tr>`;
+  }).join("");
+}
+const consoleEl = $("console");
+function consoleLine(text, cls) {
+  const div = document.createElement("div");
+  div.innerHTML = `<span class="t">${new Date().toTimeString().slice(0, 8)}</span> <span class="${cls}">${esc(text)}</span>`;
+  const atEnd = consoleEl.scrollTop + consoleEl.clientHeight >= consoleEl.scrollHeight - 20;
+  consoleEl.appendChild(div);
+  while (consoleEl.childNodes.length > 400) consoleEl.removeChild(consoleEl.firstChild);
+  if (atEnd) consoleEl.scrollTop = consoleEl.scrollHeight;
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function showTab(name) {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === "tab-" + name));
+}
+
+/* ---- wiring ------------------------------------------------------------- */
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+$("btnConnect").onclick = connect;
+$("btnDisconnect").onclick = disconnect;
+$("btnRec").onclick = toggleRec;
+$("btnBoot").onclick = () => write("b");
+$("btnStatus").onclick = () => write("s");
+$("btnReset").onclick = () => { if (confirm("Reset the controller (NRST through the bridge)?")) { write("#esp reset"); logLine("# reset via bridge"); } };
+$("btnEspStatus").onclick = () => write("#esp status");
+$("btnMark").onclick = () => {
+  const t = $("markText").value.trim(); if (!t) return;
+  logLine("# mark " + t); st.note = t; consoleLine("mark: " + t, "esp"); $("markText").value = "";
+};
+$("btnGet").onclick = () => { st.tune = {}; sendTune("$get\n"); };
+$("btnDefaults").onclick = () => { if (confirm("Put every value back to config.h?")) sendTune("$defaults\n"); };
+$("tuneRows").addEventListener("click", ev => {
+  const n = ev.target.dataset && ev.target.dataset.set;
+  if (!n) return;
+  const v = document.querySelector(`input[data-name="${n}"]`).value.trim();
+  if (!/^-?\d+$/.test(v)) { say("a whole number, please"); return; }
+  st.note = `set ${n} ${v}`; logLine(`# sent $set ${n} ${v}`);
+  sendTune(`$set ${n} ${v}\n`);
+});
+$("btnSaveProfile").onclick = () => {
+  const names = Object.keys(st.tune);
+  if (!names.length) { say("Read values first."); return; }
+  const text = `# saved from the phone monitor, firmware ${st.firmware || "?"}, ${new Date().toISOString()}\n`
+    + names.map(n => `${n} = ${st.tune[n].v}`).join("\n") + "\n";
+  saveFiles([new File([text], "profile.txt", { type: "text/plain" })]);
+};
+$("btnLoadProfile").onclick = () => $("profileFile").click();
+$("profileFile").onchange = async ev => {
+  const f = ev.target.files[0]; ev.target.value = "";
+  if (!f) return;
+  try { startProfile(f.name, parseProfile(await f.text())); } catch (e) { say(`${f.name}: ${e.message}`); }
+};
+$("btnClear").onclick = () => { consoleEl.innerHTML = ""; };
+$("btnSend").onclick = () => {
+  const t = $("cmdLine").value; if (!t) return;
+  if (t.startsWith("$")) sendTune(t + "\n");
+  else if (t.startsWith("#esp")) write(t);
+  else if (t.length === 1) write(t);
+  else { say("send $ commands, #esp commands or one key"); return; }
+  consoleLine("> " + t, "t"); $("cmdLine").value = "";
+};
+$("cmdLine").addEventListener("keydown", ev => { if (ev.key === "Enter") $("btnSend").click(); });
+$("key").value = localStorage.getItem("traxKey") || "";
+$("key").onchange = () => localStorage.setItem("traxKey", $("key").value);
+$("support").textContent = navigator.bluetooth ? "Web Bluetooth: available." : "Web Bluetooth: NOT available in this browser.";
+window.addEventListener("beforeunload", ev => { if (st.rec) { ev.preventDefault(); ev.returnValue = ""; } });
+</script>
+</body>
+</html>
