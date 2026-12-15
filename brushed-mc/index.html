@@ -107,7 +107,7 @@
   <div class="card">
     <h2>Speed mode <span class="note" id="modeNote"></span></h2>
     <div class="row" id="modeButtons"></div>
-    <p class="note" id="modeHelp">Sets the acceleration ramps only. Disarmed only: release the throttle first.</p>
+    <p class="note" id="modeHelp">Tap for the next mode. Sets the acceleration ramps only. Disarmed only: release the throttle first.</p>
   </div>
   <div class="card">
     <h2>Inputs</h2>
@@ -755,8 +755,14 @@ function activeMode() {
 }
 function renderModes() {
   const a = activeMode();
-  $("modeButtons").innerHTML = modes.map((m, i) =>
-    `<button data-mode="${i}" class="${i === a ? "primary" : ""}" style="flex:1">Mode ${i + 1}<div class="note">${(m.f / 1000).toFixed(1)} s</div></button>`).join("");
+  // One toggle: shows the mode in use, a tap moves to the next (custom or unknown -> mode 1).
+  const next = a >= 0 ? (a + 1) % modes.length : 0;
+  const now = a >= 0 ? `Mode ${a + 1}` : (st.tune.accel_fwd_low_ms ? "Custom" : "Mode ?");
+  const nowS = a >= 0 ? `${(modes[a].f / 1000).toFixed(1)} s ramp` : "tap to set mode 1";
+  $("modeButtons").innerHTML =
+    `<button data-mode="${next}" class="primary" style="flex:1;padding:12px">
+       <div class="big" style="font-size:22px">${now}</div>
+       <div class="note" style="color:#dbe7ff">${nowS} · next: Mode ${next + 1} (${(modes[next].f / 1000).toFixed(1)} s)</div></button>`;
   $("modeNote").textContent = st.tune.accel_fwd_low_ms
     ? (a >= 0 ? `— mode ${a + 1}` : `— custom (fwd ${st.tune.accel_fwd_low_ms.v}/${st.tune.accel_fwd_high_ms.v} ms)`) : "";
   $("modeRows").innerHTML = modes.map((m, i) => `<tr><td>Mode ${i + 1}</td>
