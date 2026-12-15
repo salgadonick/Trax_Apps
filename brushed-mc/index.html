@@ -36,11 +36,15 @@
   section.on { display: block; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 10px; }
   .card h2 { font-size: 13px; color: var(--dim); margin: 0 0 6px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
-  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .tile { background: var(--bg); border-radius: 8px; padding: 6px 8px; }
   .tile .k { font-size: 11px; color: var(--dim); }
   .tile .v { font-size: 20px; font-variant-numeric: tabular-nums; }
   .tile .u { font-size: 12px; color: var(--dim); margin-left: 2px; }
+  .tile.hide { display: none; }
+  .tile.bad .v { color: var(--bad); } .tile.warn .v { color: var(--warn); }
+  .chip { font-size: 12px; padding: 3px 8px; border-radius: 6px; background: var(--bg); color: var(--dim); border: 1px solid var(--line); }
+  .chip.on { color: var(--ok); border-color: var(--ok); }
   .big { font-size: 26px; font-weight: 600; }
   .state-IDLE { color: var(--dim); } .state-RUN, .state-DRIVE { color: var(--ok); }
   .state-FAULT { color: var(--bad); } .state-BOOT { color: var(--warn); }
@@ -92,18 +96,16 @@
       <span id="vAge" class="note"></span>
     </div>
     <div class="row note" style="margin-top:2px">
+      <span id="vImage"></span>
       <span>fault <b id="vFault">—</b></span>
       <span>t <span id="vT">—</span> s</span>
       <span id="vTuned"></span>
     </div>
   </div>
-  <div class="card tiles">
-    <div class="tile"><div class="k">Throttle</div><span class="v" id="vThr">—</span><span class="u">%</span></div>
-    <div class="tile"><div class="k">Duty</div><span class="v" id="vDuty">—</span><span class="u">%</span></div>
-    <div class="tile"><div class="k">Current</div><span class="v" id="vI">—</span><span class="u">A</span></div>
-    <div class="tile"><div class="k">Bus</div><span class="v" id="vBus">—</span><span class="u">V</span></div>
-    <div class="tile"><div class="k">Temp</div><span class="v" id="vTemp">—</span><span class="u">°C</span></div>
-    <div class="tile"><div class="k">Brake</div><span class="v" id="vBrk">—</span><span class="u">%</span></div>
+  <div class="card tiles" id="tiles"></div>
+  <div class="card">
+    <h2>Inputs</h2>
+    <div class="row" id="inputs"><span class="note">—</span></div>
   </div>
   <div class="card">
     <h2>Details</h2>
@@ -155,7 +157,7 @@
 <section id="tab-console">
   <div class="card">
     <div class="row">
-      <label class="note"><input type="checkbox" id="showRun"> telemetry lines</label>
+      <label class="note"><input type="checkbox" id="showRun"> telemetry and reading tables</label>
       <span class="grow"></span>
       <button id="btnClear">Clear</button>
     </div>
@@ -207,6 +209,7 @@ const RE_TUNE_DONE = /^tune (ok|refused|error)\b/;
 const $ = id => document.getElementById(id);
 const st = {
   device: null, rx: null, wantLink: false, linked: false, partial: "",
+  image: null, live: {}, inputs: null, liveAt: 0, benchT: null, backlogLeft: 0, backlogTotal: 0,
   phase: "off", linking: false, retries: 0, retryTimer: 0, helloAt: 0,
   firmware: null, boot: {}, inBoot: false, tuneSeen: false, boots: 0,
   tune: {}, run: null, runAt: 0,
@@ -366,6 +369,7 @@ function disconnect() {
 const decoder = new TextDecoder();
 function onBytes(dv) {
   if (st.phase === "hello") markUp();
+  if (st.backlogLeft > 0) st.backlogLeft -= dv.byteLength;
   st.partial += decoder.decode(dv, { stream: true });
   let i;
   while ((i = st.partial.indexOf("\n")) >= 0) {
@@ -390,15 +394,62 @@ function parseRun(line) {
   return row;
 }
 
+/* The bench image's 1 Hz reading table:
+ *   --- t = 876 s
+ *   VPK_TOP   3312  2021 mV   bus        39000 mV
+ *                             upper      19665 mV
+ *   inputs   ESTOP_OK=1  RUN_T1=0 ...                                      */
+const RE_TICK = /^--- t = (\d+) s$/;
+const RE_CHANNEL = /^(\w+)\s+(-?\d+)\s+(-?\d+) mV\s+(\w+)\s+(-?\d+)/;
+const RE_UPPER = /^\s+upper\s+(-?\d+) mV/;
+const BENCH_MAP = {   // channel -> [live key, divisor]
+  VPK_TOP: ["bus_v", 1000], VPK_MID: ["lo_v", 1000], VM_1: ["vm1_v", 1000], VM_2: ["vm2_v", 1000],
+  I_SNS: ["i_a", 1000], BRK_I: ["brk_a", 1000], THR_SIG: ["thr_v", 1000], THR_5V: ["sup5_v", 1000], NTC: ["temp_c", 10],
+};
+function setImage(image) {
+  if (st.image !== image) { st.image = image; st.live = {}; st.inputs = null; buildTiles(); }
+}
+function feedBench(line) {
+  let m;
+  if ((m = RE_TICK.exec(line))) { setImage("bench"); st.benchT = +m[1]; return true; }
+  if (st.image !== "bench") return false;
+  if ((m = RE_UPPER.exec(line))) { st.live.up_v = +m[1] / 1000; return true; }
+  if ((m = RE_CHANNEL.exec(line)) && BENCH_MAP[m[1]]) {
+    const [k, div] = BENCH_MAP[m[1]]; st.live[k] = +m[5] / div; return true;
+  }
+  if (/^(name\s+counts|VREFINT\s+\d)/.test(line)) return true;
+  if (line.startsWith("inputs ")) {
+    const f = {}; for (const kv of line.matchAll(/(\w+)=([01])/g)) f[kv[1]] = kv[2] === "1";
+    st.inputs = [["E-stop OK", f.ESTOP_OK], ["Run T1", f.RUN_T1], ["Run T2", f.RUN_T2], ["Gate drv", f.GD_VDD_RB],
+                 ["Reverse", f.REV_n === false], ["Thr switch", f.THR_SW_n === false]];
+    st.liveAt = Date.now();
+    renderLive();
+    return true;
+  }
+  return false;
+}
+
 function feedLine(line) {
   logLine(line);
   if (line.trim() === "") return;
+  if (feedBench(line)) { if ($("showRun").checked) consoleLine(line, ""); return; }
   const run = parseRun(line);
   if (run) {
+    setImage("run");
     st.run = run; st.runAt = Date.now();
     if (st.rec) { st.rec.csv.push(Object.assign({ pc_time: new Date().toISOString(), note: st.note }, run)); st.note = ""; }
     if ($("showRun").checked) consoleLine(line, "");
-    renderRun();
+    const n = k => (run[k] === undefined || run[k] === "" ? undefined : +run[k]);
+    const div = (k, d) => (n(k) === undefined ? undefined : n(k) / d);
+    st.live = {
+      thr_pct: div("thr", 10), thr_v: div("thr_mv", 1000), duty_pct: div("duty", 10), i_a: div("I", 1000),
+      bus_v: div("bus", 1000), up_v: div("up", 1000), lo_v: div("lo", 1000), temp_c: div("T", 10),
+      brk_pct: div("brk", 10), brk_a: div("brk_ma", 1000), lim_a: div("lim", 1000), regen_a: div("regen", 1000),
+    };
+    const bits = (run.in || "").split("").map(c => c === "1");
+    st.inputs = [["E-stop OK", bits[0]], ["Run T1", bits[1]], ["Run T2", bits[2]], ["Gate drv", bits[3]], ["Reverse", bits[4] === false]];
+    st.liveAt = Date.now();
+    renderLive();
     return;
   }
   if (line.startsWith("tune ")) st.tuneSeen = true;
@@ -440,6 +491,8 @@ function feedLine(line) {
   }
   consoleLine(line, line.startsWith("# esp") ? "esp" : "");
   if (line.startsWith("# esp")) say(line.slice(6));
+  const bl = /# esp link up .*backlog (\d+) bytes follows/.exec(line);
+  if (bl) { st.backlogTotal = st.backlogLeft = +bl[1]; }
 }
 
 /* ---- tuning guard: an image without tuning reads $ lines as keys --------- */
@@ -562,33 +615,63 @@ function renderRecInfo() {
 
 /* ---- rendering -------------------------------------------------------- */
 const fmt = (v, div, dp) => (v === undefined || v === "" ? "—" : (v / div).toFixed(dp));
-function renderRun() {
-  const r = st.run;
-  $("vState").textContent = r.state; $("vState").className = "big state-" + r.state;
-  $("vFault").textContent = r.fault; $("vFault").style.color = r.fault === "none" ? "" : "var(--bad)";
-  $("vT").textContent = fmt(r.t_ms, 1000, 1);
-  $("vTuned").textContent = r.tuned ? `TUNED ${r.tuned}` : "";
-  $("vTuned").style.color = "var(--warn)";
-  $("vThr").textContent = fmt(r.thr, 10, 0);
-  $("vDuty").textContent = fmt(r.duty, 10, 0);
-  $("vI").textContent = fmt(r.I, 1000, 1);
-  $("vBus").textContent = fmt(r.bus, 1000, 2);
-  $("vTemp").textContent = fmt(r.T, 10, 1);
-  $("vBrk").textContent = fmt(r.brk, 10, 0);
-  const d = [
-    ["side", r.side], ["limit", `${r.lim} mA`], ["regen", `${r.regen} mA`],
-    ["bus halves", `${r.up} / ${r.lo} mV`], ["throttle", `${r.thr_mv} mV`], ["brake coil", `${r.brk_ma} mA`],
-    ["inputs", `${r.in}  (E T1 T2 GD REV)`], ["moe / break", `${r.moe} / ${r.brk_flag}`], ["hw trip", r.trip],
-  ];
-  $("details").innerHTML = d.map(([k, v]) => `<span class="k">${k}</span><span>${esc(v ?? "—")}</span>`).join("");
+/* Every reading the running image reports, one box each; a box the image
+ * does not report is hidden. Pack boxes go red below the per-pack
+ * undervoltage (PACK_UV_MV, 15 V) and the bus below BUS_UV_MV (30 V). */
+const TILES = [
+  ["thr_pct", "Throttle", "%", 0], ["duty_pct", "Duty", "%", 0], ["i_a", "Motor current", "A", 1],
+  ["bus_v", "Bus", "V", 1], ["up_v", "Upper pack", "V", 2], ["lo_v", "Lower pack", "V", 2],
+  ["temp_c", "Board temp", "°C", 1], ["brk_pct", "Brake", "%", 0], ["brk_a", "Brake coil", "A", 2],
+  ["thr_v", "Throttle signal", "V", 2], ["sup5_v", "Throttle 5 V", "V", 2], ["lim_a", "Current limit", "A", 0],
+  ["regen_a", "Regen limit", "A", 1], ["vm1_v", "Motor term. 1", "V", 1], ["vm2_v", "Motor term. 2", "V", 1],
+];
+const LIMITS = { up_v: 15, lo_v: 15, bus_v: 30 };
+function buildTiles() {
+  $("tiles").innerHTML = TILES.map(([k, label, unit]) =>
+    `<div class="tile hide" id="tile-${k}"><div class="k">${label}</div><span class="v">—</span><span class="u">${unit}</span></div>`).join("");
+}
+function renderLive() {
+  const L = st.live;
+  for (const [k, , , dp] of TILES) {
+    const el = $("tile-" + k);
+    if (!el) continue;
+    const v = L[k];
+    el.classList.toggle("hide", v === undefined || Number.isNaN(v));
+    if (v === undefined) continue;
+    el.querySelector(".v").textContent = v.toFixed(dp);
+    el.classList.toggle("bad", LIMITS[k] !== undefined && v < LIMITS[k]);
+  }
+  if (st.inputs) $("inputs").innerHTML = st.inputs.filter(([, on]) => on !== undefined)
+    .map(([name, on]) => `<span class="chip ${on ? "on" : ""}">${name}</span>`).join("");
+  if (st.image === "bench") {
+    $("vState").textContent = "BENCH"; $("vState").className = "big state-BOOT";
+    $("vImage").textContent = "bench firmware: readings only, no drive";
+    $("vFault").textContent = "—"; $("vT").textContent = st.benchT ?? "—"; $("vTuned").textContent = "";
+    $("details").innerHTML = '<span class="k">image</span><span>bench (1 Hz readings). Flash the run image to drive.</span>';
+  } else if (st.run) {
+    const r = st.run;
+    $("vState").textContent = r.state; $("vState").className = "big state-" + r.state;
+    $("vImage").textContent = "";
+    $("vFault").textContent = r.fault; $("vFault").style.color = r.fault === "none" ? "" : "var(--bad)";
+    $("vT").textContent = (r.t_ms / 1000).toFixed(1);
+    $("vTuned").textContent = r.tuned ? `TUNED ${r.tuned}` : ""; $("vTuned").style.color = "var(--warn)";
+    const d = [["bridge side", r.side], ["MOE / break flag", `${r.moe} / ${r.brk_flag}`], ["hw trip", r.trip]];
+    $("details").innerHTML = d.map(([k, v]) => `<span class="k">${k}</span><span>${esc(v ?? "—")}</span>`).join("");
+  }
   renderAge();
   if (st.rec) renderRecInfo();
 }
 function renderAge() {
-  if (!st.runAt) return;
-  const s = (Date.now() - st.runAt) / 1000;
-  $("vAge").textContent = s < 1.5 ? "live" : `${s.toFixed(0)} s ago`;
-  $("vAge").style.color = s < 1.5 ? "var(--ok)" : "var(--warn)";
+  if (!st.liveAt) return;
+  const s = (Date.now() - st.liveAt) / 1000;
+  const fresh = s < (st.image === "bench" ? 2.5 : 1.5);
+  let text, color;
+  if (st.backlogLeft > 0 && st.backlogTotal) {
+    text = `catching up ${Math.round(100 * (1 - st.backlogLeft / st.backlogTotal))}%`; color = "var(--warn)";
+  } else {
+    text = fresh ? "live" : `${s.toFixed(0)} s ago`; color = fresh ? "var(--ok)" : "var(--warn)";
+  }
+  $("vAge").textContent = text; $("vAge").style.color = color;
 }
 function renderBoot() {
   const rows = [["firmware", st.firmware]].concat(Object.entries(st.boot));
