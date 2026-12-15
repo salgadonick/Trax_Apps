@@ -100,9 +100,15 @@
       <span>fault <b id="vFault">—</b></span>
       <span>t <span id="vT">—</span> s</span>
       <span id="vTuned"></span>
+      <span id="vUnsaved"></span>
     </div>
   </div>
   <div class="card tiles" id="tiles"></div>
+  <div class="card">
+    <h2>Speed mode <span class="note" id="modeNote"></span></h2>
+    <div class="row" id="modeButtons"></div>
+    <p class="note" id="modeHelp">Sets the acceleration ramps only. Disarmed only: release the throttle first.</p>
+  </div>
   <div class="card">
     <h2>Inputs</h2>
     <div class="row" id="inputs"><span class="note">—</span></div>
@@ -132,12 +138,15 @@
 <section id="tab-tune">
   <div class="card">
     <div class="row">
-      <button id="btnGet" class="primary">Read values</button>
+      <button id="btnGet">Read values</button>
+      <button id="btnSave" class="primary">Save to controller</button>
       <button id="btnDefaults">Defaults</button>
-      <span class="grow"></span>
+      <button id="btnForget">Forget saved</button>
     </div>
-    <p class="note">Changes are accepted only while the controller is disarmed (BOOT, IDLE, FAULT), live in RAM and are
-      lost at its reset. Values in amber differ from config.h.</p>
+    <div id="saveState" class="note" style="margin-top:6px"></div>
+    <p class="note">Changes are accepted only while the controller is disarmed (BOOT, IDLE, FAULT). A change works at once
+      but lasts until the next power-off unless saved: <b>Save to controller</b> keeps every value across resets.
+      Values in amber differ from config.h; a dot marks a value that is not saved yet.</p>
     <table>
       <thead><tr><th>name</th><th>value</th><th></th></tr></thead>
       <tbody id="tuneRows"><tr><td colspan="3" class="note">Read values to list them.</td></tr></tbody>
@@ -151,6 +160,16 @@
       <input id="profileFile" type="file" accept=".txt,text/plain" hidden>
     </div>
     <p class="note">Same format as firmware/profiles/*.txt: one <span class="mono">name = value</span> per line.</p>
+  </div>
+  <div class="card">
+    <h2>Change history</h2>
+    <div class="row">
+      <button id="btnExportHistory">Export</button>
+      <button id="btnClearHistory">Clear</button>
+    </div>
+    <div id="history" class="mono" style="margin-top:8px; max-height:40vh; overflow-y:auto"></div>
+    <p class="note">Every accepted change, save and reset of the values, kept on this phone (newest first). The log
+      file carries the same lines.</p>
   </div>
 </section>
 
@@ -184,6 +203,16 @@
     </div>
   </div>
   <div class="card">
+    <h2>Speed modes</h2>
+    <table>
+      <thead><tr><th>mode</th><th>forward accel ms</th><th>reverse accel ms</th></tr></thead>
+      <tbody id="modeRows"></tbody>
+    </table>
+    <label class="note" style="display:block;margin-top:6px"><input type="checkbox" id="modeKeep"> save to the controller after a mode change, so it survives power-off</label>
+    <p class="note">Time for a full 0 to 100 % ramp, low and high speed alike; shorter is quicker. 200 to 30000.
+      Stored on this phone.</p>
+  </div>
+  <div class="card">
     <h2>About</h2>
     <p class="note">Talks to the ESP32 BLE bridge (TraxMC-xxxx, Nordic UART Service) of the brushed motor controller,
       the phone counterpart of tools/monitor.py --ble. Needs a browser with Web Bluetooth: Bluefy on iPhone,
@@ -203,7 +232,7 @@ const CSV_COLUMNS = ["pc_time", "t_ms", "state", "fault", "duty", "side", "I", "
 const CSV_SECOND = { thr: "thr_mv", brk: "brk_ma" };
 const RE_FIRMWARE = /^Trax brushed motor controller, firmware (\S+)/;
 const RE_BOOT = /^(board|built|reset cause|BOOT0 pin|ADC init|at entry|clock|VREFINT|speed mode|pack|break test|hw trip|tune):\s+(.*)$/;
-const RE_TUNE_VALUE = /^tune (\w+)=(-?\d+) default=(-?\d+)(?: min=(-?\d+) max=(-?\d+))?/;
+const RE_TUNE_VALUE = /^tune (\w+)=(-?\d+) default=(-?\d+)(?: min=(-?\d+) max=(-?\d+))?(?: saved=(-?\d+))?/;
 const RE_TUNE_DONE = /^tune (ok|refused|error)\b/;
 
 const $ = id => document.getElementById(id);
@@ -332,6 +361,7 @@ function scheduleRetry() {
 
 function markUp() {
   if (st.phase === "up") return;
+  setTimeout(() => { if (st.linked && !Object.keys(st.tune).length) refreshTune(); }, 2500);
   st.linked = true;
   st.retries = 0;
   setPhase("up", st.device.name, "ok");
@@ -471,19 +501,35 @@ function feedLine(line) {
     st.inBoot = false;
     consoleLine(line, "");
     checkPending();
+    if (line.startsWith("Run image:") && st.backlogLeft <= 0) refreshTune();   // a (re)start: read what it runs on
     return;
   }
   if ((m = RE_TUNE_VALUE.exec(line))) {
-    st.tune[m[1]] = { v: +m[2], d: +m[3], min: m[4] !== undefined ? +m[4] : null, max: m[5] !== undefined ? +m[5] : null };
+    st.tune[m[1]] = { v: +m[2], d: +m[3], min: m[4] !== undefined ? +m[4] : null, max: m[5] !== undefined ? +m[5] : null,
+                      s: m[6] !== undefined ? +m[6] : null };
     return;
   }
-  if (line === "tune end") { renderTune(); consoleLine(line, "tune"); return; }
+  if (line === "tune end") { renderTune(); renderModes(); consoleLine(line, "tune"); return; }
   if ((m = RE_TUNE_DONE.exec(line))) {
     st.tuneReply = line;
     const ok = /^tune ok (\w+)=(-?\d+)$/.exec(line);
-    if (ok && st.tune[ok[1]]) st.tune[ok[1]].v = +ok[2];
-    else if (line === "tune ok defaults") for (const k in st.tune) st.tune[k].v = st.tune[k].d;
-    renderTune();
+    if (ok) {
+      const old = st.tune[ok[1]] ? st.tune[ok[1]].v : null;
+      if (st.tune[ok[1]]) st.tune[ok[1]].v = +ok[2];
+      if (old !== +ok[2]) addHistory(`${ok[1]}: ${old === null ? "?" : old} → ${ok[2]}`);
+    } else if (line === "tune ok defaults") {
+      for (const k in st.tune) st.tune[k].v = st.tune[k].d;
+      addHistory("all values back to config.h (not saved)");
+    } else if (line.startsWith("tune ok saved")) {
+      for (const k in st.tune) st.tune[k].s = st.tune[k].v;
+      addHistory("saved to the controller: " + line.slice(14));
+    } else if (line.startsWith("tune ok forget")) {
+      for (const k in st.tune) st.tune[k].s = st.tune[k].d;
+      addHistory("saved values forgotten: config.h at the next start");
+    } else if (line.startsWith("tune error") || line.startsWith("tune refused save") || line.startsWith("tune refused forget")) {
+      addHistory("FAILED: " + line);
+    }
+    renderTune(); renderModes();
     consoleLine(line, m[1] === "ok" ? "tune" : "warn");
     if (m[1] !== "ok" && !st.profile) say(line);
     pumpProfile();
@@ -544,8 +590,8 @@ function parseProfile(text) {
   });
   return out;
 }
-function startProfile(name, values) {
-  st.profile = { name, queue: values.slice(), ok: 0, total: values.length, waitingSince: 0, heldSince: Date.now() };
+function startProfile(name, values, after) {
+  st.profile = { name, queue: values.slice(), ok: 0, total: values.length, waitingSince: 0, heldSince: Date.now(), after };
   consoleLine(`profile ${name}: sending ${values.length} values`, "tune");
   pumpProfile();
 }
@@ -566,10 +612,12 @@ function pumpProfile() {
     write(`$set ${n} ${v}\n`);
     return;
   }
-  const done = `profile ${p.name}: ${p.ok} of ${p.total} values set`;
+  const done = `${p.name}: ${p.ok} of ${p.total} values set`;
   consoleLine(done, p.ok === p.total ? "tune" : "warn"); say(done);
   st.note = st.note || done;
   st.profile = null;
+  if (p.after && p.ok === p.total) sendTune(p.after);
+  else if (p.after) say(done + ": not saved (a value was refused; is the throttle released?)");
 }
 
 /* ---- recording ---------------------------------------------------------- */
@@ -655,6 +703,8 @@ function renderLive() {
     $("vFault").textContent = r.fault; $("vFault").style.color = r.fault === "none" ? "" : "var(--bad)";
     $("vT").textContent = (r.t_ms / 1000).toFixed(1);
     $("vTuned").textContent = r.tuned ? `TUNED ${r.tuned}` : ""; $("vTuned").style.color = "var(--warn)";
+    $("vUnsaved").textContent = r.unsaved ? `UNSAVED ${r.unsaved}` : ""; $("vUnsaved").style.color = "var(--bad)";
+    st.unsaved = +(r.unsaved || 0); renderSaveState();
     const d = [["bridge side", r.side], ["MOE / break flag", `${r.moe} / ${r.brk_flag}`], ["hw trip", r.trip]];
     $("details").innerHTML = d.map(([k, v]) => `<span class="k">${k}</span><span>${esc(v ?? "—")}</span>`).join("");
   }
@@ -683,11 +733,71 @@ function renderTune() {
   $("tuneRows").innerHTML = names.map(n => {
     const t = st.tune[n];
     const range = t.min !== null ? `${t.min}..${t.max}` : "";
-    return `<tr><td class="${t.v !== t.d ? "changed" : ""}">${esc(n)}<div class="note">default ${t.d} ${range}</div></td>
+    const unsaved = t.s !== null && t.v !== t.s;
+    return `<tr><td class="${t.v !== t.d ? "changed" : ""}">${unsaved ? "● " : ""}${esc(n)}<div class="note">default ${t.d}${t.s !== null && t.s !== t.d ? ", saved " + t.s : ""} ${range}</div></td>
       <td><input inputmode="numeric" data-name="${esc(n)}" value="${t.v}"></td>
       <td><button data-set="${esc(n)}">Set</button></td></tr>`;
   }).join("");
 }
+/* ---- speed modes: the acceleration ramps only ---------------------------- */
+const MODE_DEFAULT = [{ f: 8000, r: 8000 }, { f: 5000, r: 8000 }, { f: 3000, r: 8000 }];
+function loadModes() {
+  try { const m = JSON.parse(localStorage.getItem("traxModes")); if (Array.isArray(m) && m.length === 3) return m; } catch (e) {}
+  return MODE_DEFAULT.map(m => ({ ...m }));
+}
+let modes = loadModes();
+function saveModes() { localStorage.setItem("traxModes", JSON.stringify(modes)); }
+function activeMode() {
+  const g = n => (st.tune[n] ? st.tune[n].v : null);
+  const f1 = g("accel_fwd_low_ms"), f2 = g("accel_fwd_high_ms"), r1 = g("accel_rev_low_ms"), r2 = g("accel_rev_high_ms");
+  if (f1 === null) return -1;
+  return modes.findIndex(m => m.f === f1 && m.f === f2 && m.r === r1 && m.r === r2);
+}
+function renderModes() {
+  const a = activeMode();
+  $("modeButtons").innerHTML = modes.map((m, i) =>
+    `<button data-mode="${i}" class="${i === a ? "primary" : ""}" style="flex:1">Mode ${i + 1}<div class="note">${(m.f / 1000).toFixed(1)} s</div></button>`).join("");
+  $("modeNote").textContent = st.tune.accel_fwd_low_ms
+    ? (a >= 0 ? `— mode ${a + 1}` : `— custom (fwd ${st.tune.accel_fwd_low_ms.v}/${st.tune.accel_fwd_high_ms.v} ms)`) : "";
+  $("modeRows").innerHTML = modes.map((m, i) => `<tr><td>Mode ${i + 1}</td>
+    <td><input inputmode="numeric" data-mf="${i}" value="${m.f}"></td><td><input inputmode="numeric" data-mr="${i}" value="${m.r}"></td></tr>`).join("");
+}
+function applyMode(i) {
+  const m = modes[i];
+  if (st.run && !["IDLE", "BOOT", "FAULT"].includes(st.run.state)) { say(`Mode ${i + 1}: release the throttle first (now ${st.run.state})`); return; }
+  logLine(`# speed mode ${i + 1}: accel fwd ${m.f} ms, rev ${m.r} ms`);
+  st.note = `speed mode ${i + 1}`;
+  startProfile(`speed mode ${i + 1}`, [["accel_fwd_low_ms", m.f], ["accel_fwd_high_ms", m.f], ["accel_rev_low_ms", m.r], ["accel_rev_high_ms", m.r]],
+               $("modeKeep").checked ? "$save\n" : null);
+}
+let lastGetAt = 0;
+function refreshTune() {
+  if (Date.now() - lastGetAt < 1500) return;     // the boot report's end and the link both ask
+  lastGetAt = Date.now(); st.tune = {}; sendTune("$get\n");
+}
+
+/* ---- saved state and change history --------------------------------------- */
+function renderSaveState() {
+  const n = st.unsaved || 0;
+  $("saveState").innerHTML = n ? `<span style="color:var(--bad)">${n} change(s) not saved: they go at the next power-off.</span>`
+                               : (st.run ? "Everything is saved." : "");
+}
+function loadHistory() { try { return JSON.parse(localStorage.getItem("traxTuneHistory")) || []; } catch (e) { return []; } }
+let history = loadHistory();
+function addHistory(text) {
+  const entry = { t: new Date().toISOString(), text };
+  history.unshift(entry);
+  if (history.length > 500) history.length = 500;
+  try { localStorage.setItem("traxTuneHistory", JSON.stringify(history)); } catch (e) {}
+  logLine("# tune change: " + text);
+  renderHistory();
+}
+function renderHistory() {
+  $("history").innerHTML = history.slice(0, 100).map(h =>
+    `<div><span class="t" style="color:var(--dim)">${h.t.slice(5, 16).replace("T", " ")}</span> ${esc(h.text)}</div>`).join("")
+    || '<span class="note">No changes yet.</span>';
+}
+
 const consoleEl = $("console");
 function consoleLine(text, cls) {
   const div = document.createElement("div");
@@ -716,7 +826,23 @@ $("btnMark").onclick = () => {
   const t = $("markText").value.trim(); if (!t) return;
   logLine("# mark " + t); st.note = t; consoleLine("mark: " + t, "esp"); $("markText").value = "";
 };
-$("btnGet").onclick = () => { st.tune = {}; sendTune("$get\n"); };
+$("btnGet").onclick = refreshTune;
+$("btnSave").onclick = () => sendTune("$save\n");
+$("btnForget").onclick = () => { if (confirm("Erase the saved values? The controller starts on config.h next time.")) sendTune("$forget\n"); };
+$("modeButtons").addEventListener("click", ev => { const b = ev.target.closest("button[data-mode]"); if (b) applyMode(+b.dataset.mode); });
+$("modeRows").addEventListener("change", ev => {
+  const t = ev.target, v = +t.value;
+  if (!(v >= 200 && v <= 30000)) { say("200 to 30000 ms"); renderModes(); return; }
+  if (t.dataset.mf !== undefined) modes[+t.dataset.mf].f = v;
+  if (t.dataset.mr !== undefined) modes[+t.dataset.mr].r = v;
+  saveModes(); renderModes();
+});
+$("modeKeep").checked = localStorage.getItem("traxModeKeep") !== "0";
+$("modeKeep").onchange = () => localStorage.setItem("traxModeKeep", $("modeKeep").checked ? "1" : "0");
+$("btnExportHistory").onclick = () => saveFiles([new File([history.slice().reverse().map(h => `${h.t}  ${h.text}`).join("\n") + "\n"],
+  "tune-history.txt", { type: "text/plain" })]);
+$("btnClearHistory").onclick = () => { if (confirm("Clear the change history on this phone?")) { history = []; localStorage.removeItem("traxTuneHistory"); renderHistory(); } };
+renderModes(); renderHistory();
 $("btnDefaults").onclick = () => { if (confirm("Put every value back to config.h?")) sendTune("$defaults\n"); };
 $("tuneRows").addEventListener("click", ev => {
   const n = ev.target.dataset && ev.target.dataset.set;
@@ -737,7 +863,7 @@ $("btnLoadProfile").onclick = () => $("profileFile").click();
 $("profileFile").onchange = async ev => {
   const f = ev.target.files[0]; ev.target.value = "";
   if (!f) return;
-  try { startProfile(f.name, parseProfile(await f.text())); } catch (e) { say(`${f.name}: ${e.message}`); }
+  try { startProfile("profile " + f.name, parseProfile(await f.text())); } catch (e) { say(`${f.name}: ${e.message}`); }
 };
 $("btnClear").onclick = () => { consoleEl.innerHTML = ""; };
 $("btnSend").onclick = () => {
