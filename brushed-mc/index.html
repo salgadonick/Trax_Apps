@@ -173,7 +173,7 @@
     <h2>Bridge</h2>
     <div class="row">
       <label class="note" for="key">Link key</label>
-      <input id="key" class="grow mono" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="LINK_KEY of the bridge sketch">
+      <input id="key" class="grow mono" type="text" autocomplete="off" data-1p-ignore data-lpignore="true" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="LINK_KEY of the bridge sketch">
     </div>
     <p class="note">Stored on this phone only. The bridge forwards nothing until it hears it.</p>
     <div class="row">
@@ -343,6 +343,8 @@ function onDisconnected() {
   if (st.linking) return;                      // the attempt in progress handles it
   if (was === "hello" && Date.now() - st.helloAt < 3000) {
     st.wantLink = false;
+    const k = $("key").value.trim();
+    consoleLine(`key refused: sent ${k.length} characters, "${k}"`, "warn");
     setPhase("refused", "key refused", "bad");
     showTab("setup");
     say("The bridge refused the link key. Check it in Setup (it is case-sensitive), then Connect.");
