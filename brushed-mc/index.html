@@ -173,7 +173,7 @@
     <h2>Bridge</h2>
     <div class="row">
       <label class="note" for="key">Link key</label>
-      <input id="key" class="grow mono" type="password" autocomplete="off" placeholder="LINK_KEY of the bridge sketch">
+      <input id="key" class="grow mono" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="LINK_KEY of the bridge sketch">
     </div>
     <p class="note">Stored on this phone only. The bridge forwards nothing until it hears it.</p>
     <div class="row">
@@ -207,6 +207,7 @@ const RE_TUNE_DONE = /^tune (ok|refused|error)\b/;
 const $ = id => document.getElementById(id);
 const st = {
   device: null, rx: null, wantLink: false, linked: false, partial: "",
+  phase: "off", linking: false, retries: 0, retryTimer: 0, helloAt: 0,
   firmware: null, boot: {}, inBoot: false, tuneSeen: false, boots: 0,
   tune: {}, run: null, runAt: 0,
   rec: null,                  // { started, log: [], csv: [] }
@@ -221,30 +222,77 @@ const st = {
 function setLink(text, cls) { const p = $("link"); p.textContent = text; p.className = "pill " + (cls || ""); }
 function say(text) { $("msg").textContent = text; if (text) setTimeout(() => { if ($("msg").textContent === text) $("msg").textContent = ""; }, 6000); }
 
+/* Writes go out one at a time, as a plain ArrayBuffer: Bluefy (iOS) passes
+ * the value through its own bridge and rejects a Uint8Array view. The RX
+ * characteristic takes both write types; the first method that works is
+ * remembered, the others are tried if it fails. */
+const WRITE_METHODS = ["writeValueWithResponse", "writeValue", "writeValueWithoutResponse"];
 let writeChain = Promise.resolve();
+let writeMethod = null;
+function errText(e) {
+  if (!e) return "no reason given";
+  return e.message || e.name || (typeof e === "string" ? e : JSON.stringify(e)) || String(e);
+}
+async function writeBytes(rx, text) {
+  const u8 = new TextEncoder().encode(text);
+  const buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  const order = writeMethod ? [writeMethod].concat(WRITE_METHODS.filter(m => m !== writeMethod)) : WRITE_METHODS;
+  let last = null;
+  for (const m of order) {
+    if (typeof rx[m] !== "function") continue;
+    try {
+      await rx[m](buf);
+      if (writeMethod !== m) { writeMethod = m; consoleLine("BLE writes use " + m, "t"); }
+      return;
+    } catch (e) { last = `${m}: ${errText(e)}`; }
+  }
+  throw new Error(last || "no write method in this browser");
+}
 function write(text) {
   if (!st.rx || !st.linked && !text.startsWith("#esp hello")) { say("not linked"); return false; }
-  const data = new TextEncoder().encode(text);
   const rx = st.rx;
-  writeChain = writeChain.then(() => (rx.writeValueWithResponse ? rx.writeValueWithResponse(data) : rx.writeValue(data)))
-    .catch(e => say("write failed: " + e.message));
+  writeChain = writeChain.then(() => writeBytes(rx, text))
+    .catch(e => { say("write failed: " + errText(e)); consoleLine("write failed: " + errText(e), "warn"); });
   return true;
+}
+
+/* Link phases, shown in the pill:
+ *   searching  the bridge is not answering (controller off, or out of range);
+ *              retried with a growing gap, the text stays put
+ *   opening    BLE connection and service discovery
+ *   hello      connected, key sent: not linked until the bridge answers
+ *   up         the bridge answered ("# esp link up", or any byte: it sends
+ *              nothing before a good hello)
+ *   refused    dropped right after the key: wrong key, no more retries
+ * Only one attempt runs at a time; the disconnect handler is added once per device. */
+const RETRY_MS = [1000, 2000, 4000, 8000];
+const CONNECT_TIMEOUT_MS = 12000;
+
+function setPhase(phase, text, cls) {
+  st.phase = phase;
+  setLink(text, cls);
 }
 
 async function connect() {
   if (!navigator.bluetooth) { say("This browser has no Web Bluetooth: open the page in Bluefy."); return; }
-  if (!$("key").value) { showTab("setup"); say("Enter the bridge's link key first."); return; }
-  try {
-    st.device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: "TraxMC-" }], optionalServices: [NUS] });
-  } catch (e) { say(e.message); return; }
-  st.device.addEventListener("gattserverdisconnected", onDisconnected);
+  if (!$("key").value.trim()) { showTab("setup"); say("Enter the bridge's link key first."); return; }
+  if (!st.device) {
+    try {
+      st.device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: "TraxMC-" }], optionalServices: [NUS] });
+    } catch (e) { say(e.message); return; }
+    st.device.addEventListener("gattserverdisconnected", onDisconnected);
+  }
   st.wantLink = true;
+  st.retries = 0;
+  clearTimeout(st.retryTimer);
   link();
 }
 
 async function link() {
-  if (!st.device || !st.wantLink) return;
-  setLink("linking " + st.device.name, "warn");
+  if (!st.device || !st.wantLink || st.linking) return;
+  st.linking = true;
+  if (st.phase !== "searching" && st.phase !== "lost") setPhase("opening", "connecting " + st.device.name + "…", "warn");
+  const guard = setTimeout(() => { try { st.device.gatt.disconnect(); } catch (e) {} }, CONNECT_TIMEOUT_MS);
   try {
     const server = await st.device.gatt.connect();
     const svc = await server.getPrimaryService(NUS);
@@ -252,34 +300,70 @@ async function link() {
     st.rx = await svc.getCharacteristic(NUS_RX);
     tx.addEventListener("characteristicvaluechanged", ev => onBytes(ev.target.value));
     await tx.startNotifications();
+    clearTimeout(guard);
     st.partial = "";
-    write("#esp hello " + $("key").value);
-    st.linked = true;
-    setLink(st.device.name, "ok");
-    logLine("# BLE linked " + st.device.name);
+    st.helloAt = Date.now();
+    setPhase("hello", "checking key…", "warn");
+    write("#esp hello " + $("key").value.trim());
   } catch (e) {
-    setLink("retrying", "bad");
-    setTimeout(link, 2000);
+    clearTimeout(guard);
+    st.rx = null;
+    if (st.device.gatt.connected) { try { st.device.gatt.disconnect(); } catch (x) {} }
+    scheduleRetry();
+  } finally {
+    st.linking = false;
   }
 }
 
+function scheduleRetry() {
+  if (!st.wantLink) return;
+  clearTimeout(st.retryTimer);
+  const wait = RETRY_MS[Math.min(st.retries, RETRY_MS.length - 1)];
+  st.retries++;
+  if (st.phase !== "searching" && st.phase !== "lost") {
+    setPhase("searching", `waiting for ${st.device.name}: controller off or out of range`, "bad");
+    logLine("# BLE searching");
+  }
+  st.retryTimer = setTimeout(link, wait);
+}
+
+function markUp() {
+  if (st.phase === "up") return;
+  st.linked = true;
+  st.retries = 0;
+  setPhase("up", st.device.name, "ok");
+  logLine("# BLE linked " + st.device.name);
+}
+
 function onDisconnected() {
+  const was = st.phase;
+  st.rx = null;
   if (st.linked) logLine("# BLE link lost");
   st.linked = false;
-  st.rx = null;
-  if (st.wantLink) { setLink("lost, retrying (bridge keeps recording)", "bad"); setTimeout(link, 1000); }
-  else setLink("not linked");
+  if (st.linking) return;                      // the attempt in progress handles it
+  if (was === "hello" && Date.now() - st.helloAt < 3000) {
+    st.wantLink = false;
+    setPhase("refused", "key refused", "bad");
+    showTab("setup");
+    say("The bridge refused the link key. Check it in Setup (it is case-sensitive), then Connect.");
+    return;
+  }
+  if (!st.wantLink) { setPhase("off", "not linked"); return; }
+  if (was === "up") { setPhase("lost", "link lost, reconnecting (the bridge keeps recording)", "bad"); st.retries = 0; }
+  scheduleRetry();
 }
 
 function disconnect() {
   st.wantLink = false;
+  clearTimeout(st.retryTimer);
   if (st.device && st.device.gatt.connected) st.device.gatt.disconnect();
-  setLink("not linked");
+  setPhase("off", "not linked");
 }
 
 /* ---- lines -------------------------------------------------------------- */
 const decoder = new TextDecoder();
 function onBytes(dv) {
+  if (st.phase === "hello") markUp();
   st.partial += decoder.decode(dv, { stream: true });
   let i;
   while ((i = st.partial.indexOf("\n")) >= 0) {
@@ -581,7 +665,7 @@ $("btnSend").onclick = () => {
 };
 $("cmdLine").addEventListener("keydown", ev => { if (ev.key === "Enter") $("btnSend").click(); });
 $("key").value = localStorage.getItem("traxKey") || "";
-$("key").onchange = () => localStorage.setItem("traxKey", $("key").value);
+$("key").oninput = () => localStorage.setItem("traxKey", $("key").value.trim());
 $("support").textContent = navigator.bluetooth ? "Web Bluetooth: available." : "Web Bluetooth: NOT available in this browser.";
 window.addEventListener("beforeunload", ev => { if (st.rec) { ev.preventDefault(); ev.returnValue = ""; } });
 </script>
