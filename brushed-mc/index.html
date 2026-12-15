@@ -696,16 +696,18 @@ const fmt = (v, div, dp) => (v === undefined || v === "" ? "—" : (v / div).toF
  * undervoltage (PACK_UV_MV, 15 V) and the bus below BUS_UV_MV (30 V). */
 const TILES = [
   ["thr_pct", "Throttle", "%", 0], ["duty_pct", "Duty", "%", 0], ["i_a", "Motor current", "A", 1],
-  ["bus_v", "Bus", "V", 1], ["up_v", "Upper pack", "V", 2], ["lo_v", "Lower pack", "V", 2],
-  ["up_pct", "Upper pack", "%", 0], ["lo_pct", "Lower pack", "%", 0], ["pack_pct", "Pack (both)", "%", 0],
+  // Battery tiles: charge % large, the voltage under it in brackets ([5] = its key, [6] = decimals).
+  ["pack_pct", "Bus", "%", 0, "bus_v", 1], ["up_pct", "Upper pack", "%", 0, "up_v", 2], ["lo_pct", "Lower pack", "%", 0, "lo_v", 2],
   ["temp_c", "Board temp", "°C", 1], ["brk_pct", "Brake", "%", 0], ["brk_a", "Brake coil", "A", 2],
   ["thr_v", "Throttle signal", "V", 2], ["sup5_v", "Throttle 5 V", "V", 2], ["lim_a", "Current limit", "A", 0],
   ["regen_a", "Regen limit", "A", 1], ["vm1_v", "Motor term. 1", "V", 1], ["vm2_v", "Motor term. 2", "V", 1],
 ];
 const LIMITS = { up_v: 15, lo_v: 15, bus_v: 30 };
 function buildTiles() {
-  $("tiles").innerHTML = TILES.map(([k, label, unit]) =>
-    `<div class="tile hide" id="tile-${k}"><div class="k">${label}</div><span class="v">—</span><span class="u">${unit}</span></div>`).join("");
+  $("tiles").innerHTML = TILES.map(([k, label, unit, , sub]) =>
+    `<div class="tile hide" id="tile-${k}"><div class="k">${label}</div><span class="v">—</span><span class="u">${unit}</span>`
+    + (sub ? '<div class="sub" style="font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums">(—)</div>' : "")
+    + `</div>`).join("");
 }
 /* ---- state of charge from voltage ------------------------------------------
  * DeWalt 20V MAX packs: 5 Li-ion (NMC) cells in series. Resting cell voltage
@@ -746,23 +748,26 @@ function renderSocNotes() {
     if (!el || el.classList.contains("hide")) continue;
     let why = el.querySelector(".why");
     if (!why) { why = document.createElement("div"); why.className = "why note"; el.appendChild(why); }
-    why.textContent = soc.loaded ? "held: under load" : k === "pack_pct" ? "lower of the two" : "estimate, at rest";
+    why.textContent = soc.loaded ? "held: under load" : k === "pack_pct" ? "both packs: the lower" : "estimate, at rest";
     const v = st.live[k];
-    el.classList.toggle("bad", v !== undefined && v < 10);
+    const sub = { pack_pct: "bus_v", up_pct: "up_v", lo_pct: "lo_v" }[k], sv = st.live[sub];
+    el.classList.toggle("bad", (v !== undefined && v < 10) || (sv !== undefined && sv < LIMITS[sub]));
     el.classList.toggle("warn", v !== undefined && v >= 10 && v < 25);
   }
 }
 function renderLive() {
   const L = st.live;
   updateSoc(L);
-  for (const [k, , , dp] of TILES) {
+  for (const [k, , , dp, sub, sdp] of TILES) {
     const el = $("tile-" + k);
     if (!el) continue;
-    const v = L[k];
-    el.classList.toggle("hide", v === undefined || Number.isNaN(v));
-    if (v === undefined) continue;
-    el.querySelector(".v").textContent = v.toFixed(dp);
-    el.classList.toggle("bad", LIMITS[k] !== undefined && v < LIMITS[k]);
+    const v = L[k], sv = sub ? L[sub] : undefined;
+    const has = x => x !== undefined && !Number.isNaN(x);
+    el.classList.toggle("hide", !has(v) && !has(sv));
+    el.querySelector(".v").textContent = has(v) ? v.toFixed(dp) : "—";
+    if (sub) el.querySelector(".sub").textContent = has(sv) ? `(${sv.toFixed(sdp)} V)` : "(—)";
+    const lk = sub || k, lv = sub ? sv : v;
+    el.classList.toggle("bad", LIMITS[lk] !== undefined && has(lv) && lv < LIMITS[lk]);
   }
   renderRegen();
   renderSocNotes();
