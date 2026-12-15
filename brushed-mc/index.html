@@ -107,7 +107,7 @@
   <div class="card">
     <h2>Speed mode <span class="note" id="modeNote"></span></h2>
     <div class="row" id="modeButtons"></div>
-    <p class="note" id="modeHelp">Tap for the next mode. Sets the acceleration ramps only. Disarmed only: release the throttle first.</p>
+    <p class="note" id="modeHelp">Tap to switch High ⇄ Low. Sets max speed and the ramps (Tune tab). Disarmed only: release the throttle first.</p>
   </div>
   <div class="card">
     <h2>Inputs</h2>
@@ -147,12 +147,31 @@
     <div id="saveState" class="note" style="margin-top:6px"></div>
     <p class="note">Changes are accepted only while the controller is disarmed (BOOT, IDLE, FAULT). A change works at once
       but lasts until the next power-off unless saved: <b>Save to controller</b> keeps every value across resets.
-      Values in amber differ from config.h; a dot marks a value that is not saved yet.</p>
+      Forward and reverse take the same value here, and each ramp the same at low and high speed.</p>
+  </div>
+  <div class="card">
+    <h2>Speed modes <span class="note" id="modeNote2"></span></h2>
+    <div class="row" id="modePick"></div>
+    <table style="margin-top:6px">
+      <thead><tr><th></th><th>High</th><th>Low</th><th>now</th></tr></thead>
+      <tbody id="modeRows"></tbody>
+    </table>
+    <label class="note" style="display:block;margin-top:6px"><input type="checkbox" id="modeKeep"> save to the controller after a mode change, so it survives power-off</label>
+    <p class="note">Speed 0 to 100 %; ramps 200 to 30000 ms for a full 0 to 100 % change, shorter is quicker. The two
+      sets are stored on this phone; editing the mode in use sends it at once.</p>
+  </div>
+  <div class="card">
+    <h2>Both modes</h2>
+    <table><tbody id="sharedRows"></tbody></table>
+  </div>
+  <details class="card">
+    <summary class="note">All controller values (as the firmware names them)</summary>
+    <p class="note">Values in amber differ from config.h; a dot marks a value that is not saved yet.</p>
     <table>
       <thead><tr><th>name</th><th>value</th><th></th></tr></thead>
       <tbody id="tuneRows"><tr><td colspan="3" class="note">Read values to list them.</td></tr></tbody>
     </table>
-  </div>
+  </details>
   <div class="card">
     <h2>Profiles</h2>
     <div class="row">
@@ -202,16 +221,6 @@
       <button id="btnEspStatus">Bridge status</button>
       <button id="btnDisconnect">Disconnect</button>
     </div>
-  </div>
-  <div class="card">
-    <h2>Speed modes</h2>
-    <table>
-      <thead><tr><th>mode</th><th>forward accel ms</th><th>reverse accel ms</th></tr></thead>
-      <tbody id="modeRows"></tbody>
-    </table>
-    <label class="note" style="display:block;margin-top:6px"><input type="checkbox" id="modeKeep"> save to the controller after a mode change, so it survives power-off</label>
-    <p class="note">Time for a full 0 to 100 % ramp, low and high speed alike; shorter is quicker. 200 to 30000.
-      Stored on this phone.</p>
   </div>
   <div class="card" id="flashCard">
     <h2>Flash the controller <span class="note" id="fwNote"></span></h2>
@@ -757,42 +766,123 @@ function renderTune() {
       <td><button data-set="${esc(n)}">Set</button></td></tr>`;
   }).join("");
 }
-/* ---- speed modes: the acceleration ramps only ---------------------------- */
-const MODE_DEFAULT = [{ f: 8000, r: 8000 }, { f: 5000, r: 8000 }, { f: 3000, r: 8000 }];
+/* ---- merged controls and the High/Low speed modes ------------------------
+ * One control per pair the driver thinks of as one: forward = reverse, and
+ * each ramp the same at low and high speed (the firmware blends a _low_ and
+ * a _high_ value by speed; equal values mean no blend). A control writes
+ * every firmware value under it. */
+const MERGED = {
+  speed_max: { label: "Max speed", unit: "%", min: 0, max: 100,
+               names: ["speed_fwd_max_pct", "speed_rev_max_pct"] },
+  accel:     { label: "Accel", unit: "ms", min: 200, max: 30000,
+               names: ["accel_fwd_high_ms", "accel_fwd_low_ms", "accel_rev_high_ms", "accel_rev_low_ms"] },
+  decel:     { label: "Decel", unit: "ms", min: 200, max: 30000,
+               names: ["decel_fwd_high_ms", "decel_fwd_low_ms", "decel_rev_high_ms", "decel_rev_low_ms"] },
+  brake:     { label: "Brake decel", unit: "ms", min: 200, max: 30000,
+               names: ["brake_decel_high_ms", "brake_decel_low_ms"] },
+  speed_min: { label: "Min speed", unit: "%", min: 0, max: 100,
+               names: ["speed_fwd_min_pct", "speed_rev_min_pct"] },
+  thr_start: { label: "Throttle start", unit: "‰", min: 20, max: 300, names: ["thr_start_permille"] },
+  ilim_step: { label: "Current-limit step", unit: "‰", min: 1, max: 50, names: ["run_ilim_step_permille"] },
+  regen:     { label: "Regen max", unit: "mA", min: 0, max: 10000, names: ["regen_max_ma"] },
+};
+const MODE_KEYS = ["speed_max", "accel", "decel", "brake"];
+const SHARED_KEYS = ["speed_min", "thr_start", "ilim_step", "regen"];
+const MODE_NAMES = { high: "High", low: "Low" };
+const MODE_DEFAULT = {
+  high: { speed_max: 100, accel: 8000, decel: 3000, brake: 2000 },
+  low:  { speed_max: 50,  accel: 8000, decel: 3000, brake: 2000 },
+};
+
+/* The controller's value for a merged control: a number when all its firmware
+ * values agree, "mixed" when they differ, null before they are read. */
+function merged(k) {
+  const vs = MERGED[k].names.map(n => (st.tune[n] ? st.tune[n].v : null));
+  if (vs.some(v => v === null)) return null;
+  return vs.every(v => v === vs[0]) ? vs[0] : "mixed";
+}
 function loadModes() {
-  try { const m = JSON.parse(localStorage.getItem("traxModes")); if (Array.isArray(m) && m.length === 3) return m; } catch (e) {}
-  return MODE_DEFAULT.map(m => ({ ...m }));
+  try {
+    const m = JSON.parse(localStorage.getItem("traxModesHL"));
+    if (m && m.high && m.low && MODE_KEYS.every(k => Number.isFinite(m.high[k]) && Number.isFinite(m.low[k]))) return m;
+  } catch (e) {}
+  return JSON.parse(JSON.stringify(MODE_DEFAULT));
 }
 let modes = loadModes();
-function saveModes() { localStorage.setItem("traxModes", JSON.stringify(modes)); }
+function saveModes() { localStorage.setItem("traxModesHL", JSON.stringify(modes)); }
 function activeMode() {
-  const g = n => (st.tune[n] ? st.tune[n].v : null);
-  const f1 = g("accel_fwd_low_ms"), f2 = g("accel_fwd_high_ms"), r1 = g("accel_rev_low_ms"), r2 = g("accel_rev_high_ms");
-  if (f1 === null) return -1;
-  return modes.findIndex(m => m.f === f1 && m.f === f2 && m.r === r1 && m.r === r2);
+  if (merged("accel") === null) return null;               // not read yet
+  return Object.keys(modes).find(m => MODE_KEYS.every(k => merged(k) === modes[m][k])) || "custom";
 }
+
+/* $set lines for the firmware values under `values` ({merged key: value})
+ * that differ from what the controller has now. */
+function mergedSets(values) {
+  const out = [];
+  for (const [k, v] of Object.entries(values))
+    for (const n of MERGED[k].names) if (!st.tune[n] || st.tune[n].v !== v) out.push([n, v]);
+  return out;
+}
+function disarmedOr(what) {
+  if (st.run && Date.now() - st.runAt < 5000 && !["IDLE", "BOOT", "FAULT"].includes(st.run.state)) {
+    say(`${what}: release the throttle first (now ${st.run.state})`); return false;
+  }
+  return true;
+}
+function sendMerged(name, values, keep) {
+  const minNow = merged("speed_min"), maxNew = values.speed_max ?? merged("speed_max");
+  const minNew = values.speed_min ?? minNow;
+  if (typeof minNew === "number" && typeof maxNew === "number" && minNew > maxNew) {
+    say(`${name}: min speed ${minNew} % is above max speed ${maxNew} %`); return;
+  }
+  const sets = mergedSets(values);
+  if (!sets.length) { say(`${name}: already set`); return; }
+  // Modes set only max speed and Both modes only min speed, each checked against
+  // the other above, so the order of the $set lines does not matter.
+  st.note = name;
+  logLine(`# ${name}: ` + Object.entries(values).map(([k, v]) => `${k} ${v}`).join(", "));
+  startProfile(name, sets, keep ? "$save\n" : null);
+}
+function applyMode(m) {
+  if (!modes[m] || !disarmedOr(`${MODE_NAMES[m]} mode`)) return;
+  sendMerged(`speed mode ${MODE_NAMES[m]}`, modes[m], $("modeKeep").checked);
+}
+function setShared(k, v) {
+  if (!disarmedOr(MERGED[k].label)) return;
+  sendMerged(`${MERGED[k].label} ${v}`, { [k]: v }, false);
+}
+const showV = v => (v === null ? "—" : v === "mixed" ? "mixed" : String(v));
+
 function renderModes() {
   const a = activeMode();
-  // One toggle: shows the mode in use, a tap moves to the next (custom or unknown -> mode 1).
-  const next = a >= 0 ? (a + 1) % modes.length : 0;
-  const now = a >= 0 ? `Mode ${a + 1}` : (st.tune.accel_fwd_low_ms ? "Custom" : "Mode ?");
-  const nowS = a >= 0 ? `${(modes[a].f / 1000).toFixed(1)} s ramp` : "tap to set mode 1";
+  // Live: one toggle. A tap goes to the other mode; from custom or unknown, to Low.
+  const next = a === "low" ? "high" : "low";
+  const now = a === "high" || a === "low" ? MODE_NAMES[a] : a === "custom" ? "Custom" : "—";
+  const sub = a === "high" || a === "low"
+    ? `${modes[a].speed_max} % · accel ${(modes[a].accel / 1000).toFixed(1)} s`
+    : a === "custom" ? "values match neither mode" : "read values first";
   $("modeButtons").innerHTML =
     `<button data-mode="${next}" class="primary" style="flex:1;padding:12px">
        <div class="big" style="font-size:22px">${now}</div>
-       <div class="note" style="color:#dbe7ff">${nowS} · next: Mode ${next + 1} (${(modes[next].f / 1000).toFixed(1)} s)</div></button>`;
-  $("modeNote").textContent = st.tune.accel_fwd_low_ms
-    ? (a >= 0 ? `— mode ${a + 1}` : `— custom (fwd ${st.tune.accel_fwd_low_ms.v}/${st.tune.accel_fwd_high_ms.v} ms)`) : "";
-  $("modeRows").innerHTML = modes.map((m, i) => `<tr><td>Mode ${i + 1}</td>
-    <td><input inputmode="numeric" data-mf="${i}" value="${m.f}"></td><td><input inputmode="numeric" data-mr="${i}" value="${m.r}"></td></tr>`).join("");
+       <div class="note" style="color:#dbe7ff">${sub} · tap for ${MODE_NAMES[next]}</div></button>`;
+  const note = a === null ? "" : `— ${now.toLowerCase()}`;
+  $("modeNote").textContent = note; $("modeNote2").textContent = note;
+  $("modePick").innerHTML = Object.keys(modes).map(m =>
+    `<button data-mode="${m}" class="${m === a ? "primary" : ""}" style="flex:1">${MODE_NAMES[m]}</button>`).join("");
+  $("modeRows").innerHTML = MODE_KEYS.map(k => `<tr><td>${MERGED[k].label} <span class="note">${MERGED[k].unit}</span></td>
+    ${Object.keys(modes).map(m => `<td><input inputmode="numeric" data-mode-key="${k}" data-mode-of="${m}" value="${modes[m][k]}"></td>`).join("")}
+    <td class="note">${showV(merged(k))}</td></tr>`).join("");
+  $("sharedRows").innerHTML = SHARED_KEYS.map(k => {
+    const v = merged(k);
+    return `<tr><td>${MERGED[k].label} <span class="note">${MERGED[k].unit}, ${MERGED[k].min}..${MERGED[k].max}</span></td>
+      <td><input inputmode="numeric" data-shared="${k}" value="${typeof v === "number" ? v : ""}" placeholder="${showV(v)}"></td>
+      <td><button data-shared-set="${k}">Set</button></td></tr>`;
+  }).join("");
 }
-function applyMode(i) {
-  const m = modes[i];
-  if (st.run && !["IDLE", "BOOT", "FAULT"].includes(st.run.state)) { say(`Mode ${i + 1}: release the throttle first (now ${st.run.state})`); return; }
-  logLine(`# speed mode ${i + 1}: accel fwd ${m.f} ms, rev ${m.r} ms`);
-  st.note = `speed mode ${i + 1}`;
-  startProfile(`speed mode ${i + 1}`, [["accel_fwd_low_ms", m.f], ["accel_fwd_high_ms", m.f], ["accel_rev_low_ms", m.r], ["accel_rev_high_ms", m.r]],
-               $("modeKeep").checked ? "$save\n" : null);
+function checkRange(k, v) {
+  const d = MERGED[k];
+  if (!Number.isInteger(v) || v < d.min || v > d.max) { say(`${d.label}: ${d.min} to ${d.max}`); return false; }
+  return true;
 }
 let lastGetAt = 0;
 function refreshTune() {
@@ -983,13 +1073,24 @@ $("btnMark").onclick = () => {
 $("btnGet").onclick = refreshTune;
 $("btnSave").onclick = () => sendTune("$save\n");
 $("btnForget").onclick = () => { if (confirm("Erase the saved values? The controller starts on config.h next time.")) sendTune("$forget\n"); };
-$("modeButtons").addEventListener("click", ev => { const b = ev.target.closest("button[data-mode]"); if (b) applyMode(+b.dataset.mode); });
+const pickMode = ev => { const b = ev.target.closest("button[data-mode]"); if (b) applyMode(b.dataset.mode); };
+$("modeButtons").addEventListener("click", pickMode);
+$("modePick").addEventListener("click", pickMode);
 $("modeRows").addEventListener("change", ev => {
-  const t = ev.target, v = +t.value;
-  if (!(v >= 200 && v <= 30000)) { say("200 to 30000 ms"); renderModes(); return; }
-  if (t.dataset.mf !== undefined) modes[+t.dataset.mf].f = v;
-  if (t.dataset.mr !== undefined) modes[+t.dataset.mr].r = v;
-  saveModes(); renderModes();
+  const t = ev.target, k = t.dataset.modeKey, m = t.dataset.modeOf, v = Number(t.value);
+  if (!k || !checkRange(k, v)) { renderModes(); return; }
+  const wasActive = activeMode() === m;
+  if (k === "speed_max" && typeof merged("speed_min") === "number" && v < merged("speed_min")) {
+    say(`max speed below min speed (${merged("speed_min")} %)`); renderModes(); return;
+  }
+  modes[m][k] = v; saveModes(); addHistory(`${MODE_NAMES[m]} mode ${MERGED[k].label.toLowerCase()} → ${v} (phone)`);
+  if (wasActive) applyMode(m); else renderModes();
+});
+$("sharedRows").addEventListener("click", ev => {
+  const k = ev.target.dataset && ev.target.dataset.sharedSet;
+  if (!k) return;
+  const v = Number(document.querySelector(`input[data-shared="${k}"]`).value.trim());
+  if (checkRange(k, v)) setShared(k, v);
 });
 $("modeKeep").checked = localStorage.getItem("traxModeKeep") !== "0";
 $("modeKeep").onchange = () => localStorage.setItem("traxModeKeep", $("modeKeep").checked ? "1" : "0");
