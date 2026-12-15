@@ -794,51 +794,23 @@ function renderLive() {
   renderAge();
   if (st.rec) renderRecInfo();
 }
-/* The discharge limit (lim=, limits.c): tiers { limit, floor, budget ms,
- * refill ms } as config.h LIMIT_TIERS. A tier's budget drains while |I| is
- * above its floor and refills while it is not; run empty, the tier locks the
- * limit at its floor until it is full again. Only lim= reaches the phone, so
- * the budgets are mirrored here from the 10 Hz samples (an estimate, "≈") and
- * pulled back into line whenever lim= says which tiers are locked. */
-const LIMIT_TIERS = [
-  { limit: 60000, floor: 40000, budget: 10000, refill: 120000 },
-  { limit: 40000, floor: 30000, budget: 60000, refill: 300000 },
-];
-const lb = { level: LIMIT_TIERS.map(t => t.budget), locked: LIMIT_TIERS.map(() => false), lastT: null };
-function limitTrack(run) {
-  const t = +run.t_ms, i = Math.abs(+run.I), lim = +run.lim;
-  const dt = lb.lastT !== null && t > lb.lastT && t - lb.lastT < 2000 ? t - lb.lastT : 0;
-  lb.lastT = t;
-  LIMIT_TIERS.forEach((c, k) => {
-    if (dt) {
-      if (i > c.floor) { lb.level[k] = Math.max(0, lb.level[k] - dt); if (!lb.level[k]) lb.locked[k] = true; }
-      else { lb.level[k] = Math.min(c.budget, lb.level[k] + dt * c.budget / c.refill); if (lb.level[k] >= c.budget) lb.locked[k] = false; }
-    }
-    // The controller's word wins: tier k is locked exactly when lim is at or under its floor
-    // (tier 0 is unknown under tier 1's floor; leave the estimate).
-    const lockedNow = lim <= c.floor;
-    if (k === 0 && lim <= LIMIT_TIERS[1].floor) return;
-    if (lockedNow && !lb.locked[k]) { lb.locked[k] = true; lb.level[k] = 0; }
-    if (!lockedNow && lb.locked[k]) { lb.locked[k] = false; lb.level[k] = c.budget; }
-  });
-}
-const secs = ms => `${Math.round(ms / 1000)} s`;
+/* The discharge limit (lim=, limits.c): one fixed limit from 0.4.3-run
+ * (config.h LIMIT_DISCHARGE_MA, 60 A), no time budgets; over it the
+ * controller pulls the duty back. Older run images (0.4.2 and before) had
+ * time tiers and report a lower lim= while one is locked. */
+const LIMIT_FIXED_MA = 60000;
+function limitTrack(run) {}
 function renderLimit() {
   const el = $("tile-lim_a");
   if (!el || st.image !== "run" || !st.run) return;
   let why = el.querySelector(".why");
   if (!why) { why = document.createElement("div"); why.className = "why note"; el.appendChild(why); }
   const lim = +st.run.lim, i = +st.run.I;
-  const [t0, t1] = LIMIT_TIERS;
   const atLimit = i > 0 && i >= 0.9 * lim;
-  const refillLeft = k => (LIMIT_TIERS[k].budget - lb.level[k]) * LIMIT_TIERS[k].refill / LIMIT_TIERS[k].budget;
-  let text;
-  if (lim >= t0.limit) text = `peak · ≈ ${secs(lb.level[0])} above ${t0.floor / 1000} A left`;
-  else if (lim >= t1.limit) text = `peak used, back in ≈ ${secs(refillLeft(0))} · ≈ ${secs(lb.level[1])} above ${t1.floor / 1000} A left`;
-  else text = `continuous · full again in ≈ ${secs(refillLeft(1))} (or a hot start)`;
+  let text = lim >= LIMIT_FIXED_MA ? "fixed, no time limit" : "reduced: older firmware time tier";
   if (atLimit) text = `AT LIMIT: ${(i / 1000).toFixed(1)} A · ` + text;
   why.textContent = text;
-  el.classList.toggle("warn", atLimit || lim < t0.limit);
+  el.classList.toggle("warn", atLimit || lim < LIMIT_FIXED_MA);
 }
 
 /* The regen limit the controller works to (regen=, limits_regen_ma): Regen max
