@@ -716,6 +716,7 @@ function renderLive() {
     el.querySelector(".v").textContent = v.toFixed(dp);
     el.classList.toggle("bad", LIMITS[k] !== undefined && v < LIMITS[k]);
   }
+  renderRegen();
   if (st.inputs) $("inputs").innerHTML = st.inputs.filter(([, on]) => on !== undefined)
     .map(([name, on]) => `<span class="chip ${on ? "on" : ""}">${name}</span>`).join("");
   if (st.image === "bench") {
@@ -737,6 +738,33 @@ function renderLive() {
   }
   renderAge();
   if (st.rec) renderRecInfo();
+}
+/* The regen limit the controller works to (regen=, limits_regen_ma): Regen max
+ * times the stricter of two derates, pack voltage (full at or below 20.2 V per
+ * pack, none at 20.7 V, the higher pack counts) and the board temperature at
+ * start-up (none at +5 C, full from +15 C; that start value is not in the
+ * telemetry, so a cut with the packs low is put down to it). At the limit,
+ * braking is held back and the stop is slower than the decel setting. */
+const REGEN_TAPER_MV = [20200, 20700];
+function renderRegen() {
+  const el = $("tile-regen_a");
+  if (!el || st.image !== "run" || !st.run) return;
+  let why = el.querySelector(".why");
+  if (!why) { why = document.createElement("div"); why.className = "why note"; el.appendChild(why); }
+  const lim = +st.run.regen, i = +st.run.I;
+  const max = st.tune.regen_max_ma ? st.tune.regen_max_ma.v : null;
+  const pack = Math.max(+st.run.up || 0, +st.run.lo || 0);
+  const atLimit = lim > 0 && i < 0 && -i >= 0.9 * lim;
+  let text;
+  if (atLimit) text = `AT LIMIT: ${(-i / 1000).toFixed(1)} A back`;
+  else if (max !== null && lim >= max) text = "full";
+  else if (pack >= REGEN_TAPER_MV[1]) text = `none: packs full (${(pack / 1000).toFixed(2)} V)`;
+  else if (pack > REGEN_TAPER_MV[0]) text = `tapered: pack ${(pack / 1000).toFixed(2)} V`;
+  else if (max !== null && lim < max) text = lim === 0 ? "none: cold start" : "cut: cold start";
+  else text = max === null ? "" : "full";
+  if (max !== null && !atLimit && text !== "full") text += ` · max ${(max / 1000).toFixed(1)}`;
+  why.textContent = text;
+  el.classList.toggle("warn", atLimit || (max !== null && lim < max));
 }
 function renderAge() {
   if (!st.liveAt) return;
