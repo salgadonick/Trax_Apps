@@ -697,6 +697,7 @@ const fmt = (v, div, dp) => (v === undefined || v === "" ? "—" : (v / div).toF
 const TILES = [
   ["thr_pct", "Throttle", "%", 0], ["duty_pct", "Duty", "%", 0], ["i_a", "Motor current", "A", 1],
   ["bus_v", "Bus", "V", 1], ["up_v", "Upper pack", "V", 2], ["lo_v", "Lower pack", "V", 2],
+  ["up_pct", "Upper pack", "%", 0], ["lo_pct", "Lower pack", "%", 0], ["pack_pct", "Pack (both)", "%", 0],
   ["temp_c", "Board temp", "°C", 1], ["brk_pct", "Brake", "%", 0], ["brk_a", "Brake coil", "A", 2],
   ["thr_v", "Throttle signal", "V", 2], ["sup5_v", "Throttle 5 V", "V", 2], ["lim_a", "Current limit", "A", 0],
   ["regen_a", "Regen limit", "A", 1], ["vm1_v", "Motor term. 1", "V", 1], ["vm2_v", "Motor term. 2", "V", 1],
@@ -706,8 +707,54 @@ function buildTiles() {
   $("tiles").innerHTML = TILES.map(([k, label, unit]) =>
     `<div class="tile hide" id="tile-${k}"><div class="k">${label}</div><span class="v">—</span><span class="u">${unit}</span></div>`).join("");
 }
+/* ---- state of charge from voltage ------------------------------------------
+ * DeWalt 20V MAX packs: 5 Li-ion (NMC) cells in series. Resting cell voltage
+ * to charge, a typical NMC open-circuit curve; 3.0 V/cell is the controller's
+ * 15 V undervoltage cutoff, so 0 % here is where it stops. Under load the
+ * voltage sags and would read low: above 2 A from the packs the last resting
+ * estimate is held and the tile says so. The pack as a whole is the lower of
+ * the two: in series, it runs out when either does. */
+const CELLS = 5;
+const OCV = [[3.00, 0], [3.40, 5], [3.60, 10], [3.66, 20], [3.70, 30], [3.74, 40], [3.79, 50],
+             [3.85, 60], [3.92, 70], [4.00, 80], [4.10, 90], [4.20, 100]];
+function socFromPack(v) {
+  const c = v / CELLS;
+  if (c <= OCV[0][0]) return 0;
+  if (c >= OCV[OCV.length - 1][0]) return 100;
+  for (let i = 1; i < OCV.length; i++) if (c <= OCV[i][0]) {
+    const [v0, p0] = OCV[i - 1], [v1, p1] = OCV[i];
+    return p0 + (p1 - p0) * (c - v0) / (v1 - v0);
+  }
+  return 100;
+}
+const soc = { up: null, lo: null, loaded: false };
+function updateSoc(L) {
+  const iBatt = Math.abs((L.i_a || 0) * (L.duty_pct || 0) / 100);   // motor current x duty
+  soc.loaded = iBatt > 2;
+  if (!soc.loaded) {
+    // light smoothing: 10 Hz telemetry, about 3 s to settle
+    const f = (old, v) => (v === undefined ? old : old === null ? socFromPack(v) : old + (socFromPack(v) - old) * 0.03);
+    soc.up = f(soc.up, L.up_v); soc.lo = f(soc.lo, L.lo_v);
+  }
+  if (soc.up !== null) L.up_pct = soc.up;
+  if (soc.lo !== null) L.lo_pct = soc.lo;
+  if (soc.up !== null && soc.lo !== null) L.pack_pct = Math.min(soc.up, soc.lo);
+}
+function renderSocNotes() {
+  for (const k of ["up_pct", "lo_pct", "pack_pct"]) {
+    const el = $("tile-" + k);
+    if (!el || el.classList.contains("hide")) continue;
+    let why = el.querySelector(".why");
+    if (!why) { why = document.createElement("div"); why.className = "why note"; el.appendChild(why); }
+    why.textContent = soc.loaded ? "held: under load" : k === "pack_pct" ? "lower of the two" : "estimate, at rest";
+    const v = st.live[k];
+    el.classList.toggle("bad", v !== undefined && v < 10);
+    el.classList.toggle("warn", v !== undefined && v >= 10 && v < 25);
+  }
+}
 function renderLive() {
   const L = st.live;
+  updateSoc(L);
   for (const [k, , , dp] of TILES) {
     const el = $("tile-" + k);
     if (!el) continue;
@@ -718,6 +765,7 @@ function renderLive() {
     el.classList.toggle("bad", LIMITS[k] !== undefined && v < LIMITS[k]);
   }
   renderRegen();
+  renderSocNotes();
   renderLimit();
   if (st.inputs) $("inputs").innerHTML = st.inputs.filter(([, on]) => on !== undefined)
     .map(([name, on]) => `<span class="chip ${on ? "on" : ""}">${name}</span>`).join("");
