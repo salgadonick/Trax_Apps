@@ -123,6 +123,7 @@
       <button id="btnBoot">Boot report</button>
       <button id="btnStatus">Status line</button>
       <button id="btnReset">Reset</button>
+      <button id="btnFlashGo">Flash…</button>
     </div>
     <div class="row" style="margin-top:8px">
       <input id="markText" class="grow" placeholder="note for the log">
@@ -211,6 +212,22 @@
     <label class="note" style="display:block;margin-top:6px"><input type="checkbox" id="modeKeep"> save to the controller after a mode change, so it survives power-off</label>
     <p class="note">Time for a full 0 to 100 % ramp, low and high speed alike; shorter is quicker. 200 to 30000.
       Stored on this phone.</p>
+  </div>
+  <div class="card" id="flashCard">
+    <h2>Flash the controller <span class="note" id="fwNote"></span></h2>
+    <div class="row">
+      <button id="btnFwPick" class="grow">Choose image (.bin)</button>
+      <button id="btnFw" class="primary" disabled>Flash</button>
+    </div>
+    <input type="file" id="fwFile" accept=".bin,application/octet-stream" hidden>
+    <p class="note mono" id="fwFileInfo">no image chosen</p>
+    <div style="background:var(--bg);border-radius:6px;height:10px;overflow:hidden;margin:6px 0">
+      <div id="fwBar" style="height:100%;width:0;background:var(--accent);transition:width .2s"></div></div>
+    <p class="note" id="fwStatus"></p>
+    <p class="note">Through the ESP32-S3 bridge, version 0.2.0 or later. The image (fw_run.bin, fw_dual.bin, or fw.bin for
+      bench) is sent to the bridge first and checked; then the bridge programs, verifies and restarts the
+      controller. Saved tuning is kept. Only in IDLE, FAULT or BOOT. Put the .bin in Files first
+      (firmware/build/board on the laptop).</p>
   </div>
   <div class="card">
     <h2>About</h2>
@@ -536,6 +553,7 @@ function feedLine(line) {
     return;
   }
   consoleLine(line, line.startsWith("# esp") ? "esp" : "");
+  if (line.startsWith("# esp fw") || line.startsWith("# esp status")) fwLine(line.slice(6));
   if (line.startsWith("# esp")) say(line.slice(6));
   const bl = /# esp link up .*backlog (\d+) bytes follows/.exec(line);
   if (bl) { st.backlogTotal = st.backlogLeft = +bl[1]; }
@@ -782,6 +800,132 @@ function refreshTune() {
   lastGetAt = Date.now(); st.tune = {}; sendTune("$get\n");
 }
 
+/* ---- flashing the controller through the S3 bridge (ble_bridge/fw_update.h) ---
+ * #esp fw begin <bytes> <crc32 hex>, #esp fw d <offset hex> <base64> pieces in
+ * order, #esp fw go; answers come back as "# esp fw ..." lines. A drop during
+ * the upload leaves the controller untouched; one during programming does not
+ * stop the bridge, and "#esp status" tells the result after the relink. */
+const FW_MAX = 58 * 1024;                 // FLASH in ld/stm32g071c8.ld; the TUNE page follows
+const FW_PIECE = 120;                     // bytes per write: 19 + 160 characters, inside iOS's 182
+const fw = { file: null, data: null, crc: 0, busy: false, phase: "", waiter: null, startedAt: 0 };
+
+function crc32(u8) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < u8.length; i++) {
+    c ^= u8[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+  }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function b64(u8) { let s = ""; for (const b of u8) s += String.fromCharCode(b); return btoa(s); }
+function fwStatus(text, cls) { $("fwStatus").textContent = text; $("fwStatus").style.color = cls ? `var(--${cls})` : ""; }
+function fwBar(frac) { $("fwBar").style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`; }
+function fwRender() {
+  $("btnFw").disabled = !fw.data || fw.busy;
+  $("btnFwPick").disabled = fw.busy;
+  $("fwNote").textContent = fw.busy ? "— in progress" : "";
+}
+
+/* Wait for a bridge line starting with one of `ends` (or a status line). */
+function fwWait(ends, ms) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => { fw.waiter = null; resolve(null); }, ms);
+    fw.waiter = { ends, resolve: text => { clearTimeout(timer); fw.waiter = null; resolve(text); } };
+  });
+}
+function fwLine(text) {
+  let m;
+  if ((m = /^fw written (\d+)\/(\d+)/.exec(text))) { fwBar(0.5 + 0.4 * (+m[1] / +m[2])); fwStatus(text); }
+  else if (text.startsWith("fw entering") || text.startsWith("fw bootloader")) fwStatus(text);
+  if (fw.waiter && fw.waiter.ends.some(e => text.startsWith(e))) fw.waiter.resolve(text);
+}
+
+/* One write, awaited, in the page's write order; throws when it fails. */
+function writeNow(text) {
+  if (!st.rx || !st.linked) return Promise.reject(new Error("not linked"));
+  const rx = st.rx;
+  const p = writeChain.then(() => writeBytes(rx, text));
+  writeChain = p.catch(() => {});
+  return p;
+}
+
+async function fwPick(file) {
+  if (!file) return;
+  const data = new Uint8Array(await file.arrayBuffer());
+  const dv = new DataView(data.buffer);
+  let why = "";
+  if (data.length < 8 || data.length > FW_MAX) why = `${data.length} bytes, must be 8 to ${FW_MAX}`;
+  else if ((dv.getUint32(0, true) >>> 24) !== 0x20 || (dv.getUint32(4, true) >>> 24) !== 0x08)
+    why = "not an STM32 image (.bin, not .hex or .elf)";
+  if (why) { fw.data = null; $("fwFileInfo").textContent = `${file.name}: ${why}`; fwRender(); return; }
+  fw.file = file; fw.data = data; fw.crc = crc32(data);
+  const kind = /dual/.test(file.name) ? "-dual" : /run/.test(file.name) ? "-run" : "-bench?";
+  const now = st.firmware || "unknown";
+  const odd = st.firmware && !st.firmware.endsWith(kind.replace("?", ""));
+  $("fwFileInfo").textContent = `${file.name}: ${data.length} bytes, CRC ${fw.crc.toString(16).padStart(8, "0")}`
+    + ` · board now ${now}` + (odd ? ` · CHECK: the name says ${kind.replace("?", "")}, not what the board runs` : "");
+  fwBar(0); fwStatus("");
+  fwRender();
+}
+
+async function fwFlash() {
+  if (!fw.data || fw.busy) return;
+  if (!st.linked) { say("Connect first."); return; }
+  if (st.run && Date.now() - st.runAt < 5000 && !["IDLE", "BOOT", "FAULT"].includes(st.run.state)) {
+    say(`Flash: release the throttle first (now ${st.run.state})`); return;
+  }
+  if (!confirm(`Flash ${fw.file.name} (${fw.data.length} bytes) into the controller?\n`
+    + `It restarts at the end; the motor is off throughout.`)) return;
+  fw.busy = true; fwRender(); fwBar(0);
+  const crcHex = fw.crc.toString(16).padStart(8, "0");
+  logLine(`# flash ${fw.file.name} ${fw.data.length} bytes CRC ${crcHex} (board was ${st.firmware || "?"})`);
+  try {
+    fwStatus("asking the bridge…");
+    let w = fwWait(["fw ready", "fw refused", "fw busy", "fw commands"], 8000);
+    await writeNow(`#esp fw begin ${fw.data.length} ${crcHex}`);
+    let r = await w;
+    if (!r) throw new Error("the bridge did not answer: it needs bridge 0.2.0 (S3) or later");
+    if (!r.startsWith("fw ready")) throw new Error(r);
+    const t0 = Date.now();
+    for (let off = 0; off < fw.data.length; off += FW_PIECE) {
+      if (!st.linked) throw new Error("link lost during the upload; the controller is untouched, try again");
+      await writeNow(`#esp fw d ${off.toString(16)} ${b64(fw.data.subarray(off, off + FW_PIECE))}`);
+      const done = Math.min(off + FW_PIECE, fw.data.length);
+      fwBar(0.5 * done / fw.data.length);
+      fwStatus(`uploading to the bridge ${done}/${fw.data.length}`);
+    }
+    consoleLine(`fw upload ${fw.data.length} bytes in ${((Date.now() - t0) / 1000).toFixed(1)} s`, "esp");
+    w = fwWait(["fw go", "fw busy", "fw FAILED"], 10000);
+    await writeNow("#esp fw go");
+    r = await w;
+    if (!r || !r.startsWith("fw go:")) throw new Error(r || "no answer to fw go");
+    fwStatus("programming…");
+    r = await fwWait(["fw done", "fw FAILED"], 120000);
+    if (!r) {
+      // The link may have dropped while the bridge worked on: ask it.
+      fwStatus("waiting for the bridge's result…");
+      for (let i = 0; i < 30 && !r; i++) {
+        await new Promise(res => setTimeout(res, 2000));
+        if (!st.linked) continue;
+        const sw = fwWait(["status"], 4000);
+        await writeNow("#esp status").catch(() => {});
+        const s = await sw;
+        if (s && !s.includes(", fw busy")) r = s.split("; last ").pop();
+      }
+    }
+    if (!r || !r.startsWith("fw done")) throw new Error(r || "no result from the bridge");
+    fwBar(1); fwStatus(r, "ok");
+    logLine(`# ${r}`);
+    say("Flashed. The controller restarted.");
+    setTimeout(() => { if (st.linked) write("b"); }, 1500);   // boot report: the new firmware's name
+  } catch (e) {
+    fwStatus("FAILED: " + errText(e), "bad");
+    logLine("# flash failed: " + errText(e));
+  } finally {
+    fw.busy = false; fwRender();
+  }
+}
+
 /* ---- saved state and change history --------------------------------------- */
 function renderSaveState() {
   const n = st.unsaved || 0;
@@ -828,6 +972,10 @@ $("btnBoot").onclick = () => write("b");
 $("btnStatus").onclick = () => write("s");
 $("btnReset").onclick = () => { if (confirm("Reset the controller (NRST through the bridge)?")) { write("#esp reset"); logLine("# reset via bridge"); } };
 $("btnEspStatus").onclick = () => write("#esp status");
+$("btnFwPick").onclick = () => $("fwFile").click();
+$("fwFile").onchange = ev => { const f = ev.target.files[0]; ev.target.value = ""; fwPick(f); };
+$("btnFw").onclick = fwFlash;
+$("btnFlashGo").onclick = () => { showTab("setup"); $("flashCard").scrollIntoView({ behavior: "smooth" }); };
 $("btnMark").onclick = () => {
   const t = $("markText").value.trim(); if (!t) return;
   logLine("# mark " + t); st.note = t; consoleLine("mark: " + t, "esp"); $("markText").value = "";
