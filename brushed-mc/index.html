@@ -814,12 +814,12 @@ function renderLimit() {
 }
 
 /* The regen limit the controller works to (regen=, limits_regen_ma): Regen max
- * times the stricter of two derates, pack voltage (full at or below 20.2 V per
- * pack, none at 20.7 V, the higher pack counts) and the board temperature at
+ * times the stricter of two derates, pack voltage (full at or below 20.0 V per
+ * pack, none at 20.5 V, the higher pack counts; 20.2 / 20.7 V before 0.4.4-run) and the board temperature at
  * start-up (none at +5 C, full from +15 C; that start value is not in the
  * telemetry, so a cut with the packs low is put down to it). At the limit,
  * braking is held back and the stop is slower than the decel setting. */
-const REGEN_TAPER_MV = [20200, 20700];
+const REGEN_TAPER_MV = [20000, 20500];
 function renderRegen() {
   const el = $("tile-regen_a");
   if (!el || st.image !== "run" || !st.run) return;
@@ -886,7 +886,9 @@ const MERGED = {
                names: ["speed_fwd_min_pct", "speed_rev_min_pct"] },
   thr_start: { label: "Throttle start", unit: "‰", min: 20, max: 300, names: ["thr_start_permille"] },
   ilim_step: { label: "Current-limit step", unit: "‰", min: 1, max: 50, names: ["run_ilim_step_permille"] },
-  regen:     { label: "Regen max", unit: "mA", min: 0, max: 10000, names: ["regen_max_ma"] },
+  /* The top follows the firmware's own bounds once read (rangeOf): 10 A up to
+   * 0.4.3-run, 16 A on a Rev A board from 0.4.4, 30 A on Rev B. */
+  regen:     { label: "Regen max", unit: "mA", min: 0, max: 16000, names: ["regen_max_ma"] },
 };
 const MODE_KEYS = ["speed_max", "accel", "decel", "brake"];
 const SHARED_KEYS = ["speed_min", "thr_start", "ilim_step", "regen"];
@@ -976,14 +978,25 @@ function renderModes() {
     <td class="note">${showV(merged(k))}</td></tr>`).join("");
   $("sharedRows").innerHTML = SHARED_KEYS.map(k => {
     const v = merged(k);
-    return `<tr><td>${MERGED[k].label} <span class="note">${MERGED[k].unit}, ${MERGED[k].min}..${MERGED[k].max}</span></td>
+    const r = rangeOf(k);
+    return `<tr><td>${MERGED[k].label} <span class="note">${MERGED[k].unit}, ${r.min}..${r.max}</span></td>
       <td><input inputmode="numeric" data-shared="${k}" value="${typeof v === "number" ? v : ""}" placeholder="${showV(v)}"></td>
       <td><button data-shared-set="${k}">Set</button></td></tr>`;
   }).join("");
 }
-function checkRange(k, v) {
+/* A control's bounds: the firmware's (from `$get`, the tightest over its
+ * values) once every value is read with them, else the table above. */
+function rangeOf(k) {
   const d = MERGED[k];
-  if (!Number.isInteger(v) || v < d.min || v > d.max) { say(`${d.label}: ${d.min} to ${d.max}`); return false; }
+  const ts = d.names.map(n => st.tune[n]);
+  if (ts.length && ts.every(t => t && t.min !== null && t.max !== null)) {
+    return { min: Math.max(...ts.map(t => t.min)), max: Math.min(...ts.map(t => t.max)) };
+  }
+  return { min: d.min, max: d.max };
+}
+function checkRange(k, v) {
+  const d = MERGED[k], r = rangeOf(k);
+  if (!Number.isInteger(v) || v < r.min || v > r.max) { say(`${d.label}: ${r.min} to ${r.max}`); return false; }
   return true;
 }
 let lastGetAt = 0;
