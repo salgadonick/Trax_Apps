@@ -67,11 +67,11 @@ export function onCfg(key, value) {
 }
 
 // ---------------------------------------------------------------- confirmed settings
-// radio_src and app_style: CFGSET -> ACK,CFGPEND -> one press of the unit's
+// radio_src, app_style, mc_type, out1_src and out2_src: CFGSET -> ACK,CFGPEND -> one press of the unit's
 // power button (EVT CFG,staged) -> the unit holds at rest until it has been
 // switched off and on (DRV gate bit 2).
-const CONFIRM_LABEL = { app_style: "the phone control style", radio_src: "the radio remote type" };
-const CONFIRM_VALUE = { app_style: ["RC car", "Tank"], radio_src: [null, "Trax handheld (RC-car style)", "Kar-Tech (tank style)"] };
+const CONFIRM_LABEL = { app_style: "the phone control style", radio_src: "the radio remote type", mc_type: "the motor controller type", out1_src: "output 1 (CN3.5)", out2_src: "output 2 (CN101.5)" };
+const CONFIRM_VALUE = { app_style: ["RC car", "Tank"], radio_src: [null, "Trax handheld (RC-car style)", "Kar-Tech (tank style)"], mc_type: ["Curtis 1229", "Trax brushed"], out1_src: ["Off", "Horn switch", "Driving", "Motor brake released"], out2_src: ["Off", "Horn switch", "Driving", "Motor brake released"] };
 let cfgPend = null;             // { key, value, until }
 let cfgTimer = null;
 function renderStyle() {

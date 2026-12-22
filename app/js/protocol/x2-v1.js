@@ -181,6 +181,8 @@ export const FAULTS = {
   52: ["RELAY_COIL_NO_CURRENT_B", "Power relay B not drawing current", "Power relay B (motor controller B) is switched on with the e-stop loop closed, but its coil draws no current. Reported only (relay check is set to monitor).", true],
   49: ["KARTECH_SIGNAL", "Kar-Tech left lever signal out of range", "The Kar-Tech LEFT lever signal is outside its valid band (open or shorted wire, or the receiver is off). Both tracks are held at rest until both levers read in range and are back at neutral.", true],
   53: ["KARTECH_SIGNAL_R", "Kar-Tech right lever signal out of range", "The Kar-Tech RIGHT lever signal is outside its valid band (open or shorted wire, or the receiver is off). Both tracks are held at rest until both levers read in range and are back at neutral.", true],
+  54: ["MC_REPORT_A", "Motor controller A reports", "The cause behind motor controller A's fault, read from its fault blink code.", true],
+  55: ["MC_REPORT_B", "Motor controller B reports", "The cause behind motor controller B's fault, read from its fault blink code.", true],
   51: ["TRACK_MISMATCH", "Tracks differ more than wear explains", "The drive assist's learned trim has reached its limit: one track is consistently slower than the other for the same throttle. Check for a dragging brake, a soft or worn tyre, or a weak motor on the slow side. The unit still drives.", true],
   30: ["ESTOP_REMOTE", "E-stop pressed on the handheld", "The Trax handheld's e-stop was pressed. The unit stopped and holds in FAULT, like the hard-wired e-stop. Release the e-stop on the handheld, then Restart (or turn the unit off and on).", false],
   50: ["RADIO_ESTOP", "Kar-Tech remote stopped", "The Kar-Tech receiver's ready line dropped: the remote's e-stop was pressed or the remote went off. The unit holds at rest until the Kar-Tech remote is back up (power-cycle it) and the levers are at neutral. Not a fault: no Restart needed.", true],
@@ -212,6 +214,10 @@ export const SETTINGS = {
   // ---- Drive ----
   thr_limit:     { label: "Speed limit", cat: "Drive", unit: "%", kind: "int", help: "A full command maps to this percentage of the motor controllers' input. Stored on the unit." },
   mc_swap:       { label: "Swap left / right controllers", cat: "Drive", unit: "", kind: "bool", help: "Off: controller A is the left track, B the right. On: swapped. Takes effect at the next start, never while the controllers are live." },
+  mc_type:       { label: "Motor controller type", cat: "Drive", unit: "", kind: "enum", help: "Which motor controllers are wired to the unit. Curtis 1229: as built. Trax brushed: the in-house controller (dual-motor application fw_dual), wired per the dual-motor Trax brushed harness; the unit then fixes the throttle window (1.0 to 4.2 V), the e-stop line level and how the brake line is read to suit it, and applies slow mode itself. Must match the wiring. Changing it needs one press of the unit's power button to confirm, and the unit must then be switched off and on; it parks with its outputs safe until that is done.", enum: ["Curtis 1229", "Trax brushed"] },
+  out1_src:      { label: "Output 1 (CN3.5, Trax brushed)", cat: "Drive", unit: "", kind: "enum", help: "Trax brushed controllers only: what switches output 1, the 36 V current-sinking line on CN3.5 (a low-side switch to ground: connect the load between a fused 36 V feed and this pin, about 100 mA at most, with a flyback diode across a relay coil). Off; Horn switch: while the handheld's horn switch is held; Driving: while either track is commanded; Motor brake released: while either controller has its brake released. Always off outside RUN. With Curtis controllers both lines are the horn. Changing it needs one press of the unit's power button to confirm, and the unit must then be switched off and on; it parks with its outputs safe until that is done.", enum: ["Off", "Horn switch", "Driving", "Motor brake released"] },
+  out2_src:      { label: "Output 2 (CN101.5, Trax brushed)", cat: "Drive", unit: "", kind: "enum", help: "Trax brushed controllers only: what switches output 2, the 36 V current-sinking line on CN101.5 (a low-side switch to ground: connect the load between a fused 36 V feed and this pin, about 100 mA at most, with a flyback diode across a relay coil). Off; Horn switch: while the handheld's horn switch is held; Driving: while either track is commanded; Motor brake released: while either controller has its brake released. Always off outside RUN. With Curtis controllers both lines are the horn. Changing it needs one press of the unit's power button to confirm, and the unit must then be switched off and on; it parks with its outputs safe until that is done.", enum: ["Off", "Horn switch", "Driving", "Motor brake released"] },
+  bmc_slow_pct:  { label: "Slow mode speed (Trax brushed)", cat: "Drive", unit: "%", kind: "int", help: "Trax brushed controllers only: the speed cap while the speed switch is on slow, as a share of full speed. A Curtis applies its own slow mode." },
   mc_mask:       { label: "Controllers fitted", cat: "Drive", unit: "", kind: "enumv", help: "Which motor controllers are connected. Use one controller only on the bench. Takes effect at the next start, never while the controllers are live.", values: [[1, "A only"], [2, "B only"], [3, "A and B"]] },
   ilim_a:        { label: "Machine current limit", cat: "Drive", unit: "A", kind: "int", help: "While driving, the unit lowers its throttle ceiling to keep the machine current (the external shunt upstream of both contactors) at or below this. 0 turns the limiter off; it is also off while no shunt is fitted." },
   // ---- Wheel speed and assist ----
@@ -248,7 +254,7 @@ export const SETTINGS = {
   tb_full_pct:   { label: "Trailer brake full-apply duty", cat: "Trailer", unit: "%", kind: "int", help: "Duty applied for the full-apply time." },
   tb_hold_pct:   { label: "Trailer brake hold duty", cat: "Trailer", unit: "%", kind: "int", help: "Duty held after the full-apply time while the unit is stopped." },
   tb_present_x10:{ label: "Trailer detect current", cat: "Trailer", unit: "A", kind: "x10", help: "Trailer-brake coil current above which a trailer counts as connected." },
-  mc_decel_ms:   { label: "Motor controller decel ramp", cat: "Trailer", unit: "ms", kind: "int", help: "The Curtis decel setting. The trailer brake ramps up in step with it when the command is released to zero." },
+  mc_decel_ms:   { label: "Motor controller decel ramp", cat: "Trailer", unit: "ms", kind: "int", help: "The Curtis decel setting. The trailer brake ramps up in step with it when the command is released to zero. Trax brushed controllers: their throttle-release decel (2000 ms); the trailer brake also goes to full as soon as both report their brake applied." },
   // ---- Power ----
   sleep_min:     { label: "Auto-off after idle", cat: "Power", unit: "min", kind: "int", help: "Turn the unit off after this long with no activity. 0 = never. Driving (from any remote) and a connected phone keep it awake; a handheld that is merely switched on does not." },
   sleep_off_x:   { label: "Sleep length", cat: "Power", unit: "× idle time", kind: "int", help: "How long the unit stays asleep (controllers off, board on, LED lit, one press of the power button starts it again) before it switches itself off, as a multiple of the idle time: 2 × 10 min = 20 min. 0 = no sleep, idle switches the unit off at once." },
@@ -267,12 +273,12 @@ export const SETTINGS = {
   j20_assert_pct:{ label: "Controller-ready signal: low below", cat: "Motor controllers", unit: "%", kind: "int", help: "A controller's ready line counts as asserted below this percentage of the pack voltage." },
   j20_float_pct: { label: "Controller-ready signal: high above", cat: "Motor controllers", unit: "%", kind: "int", help: "A controller's ready line counts as released above this percentage of the pack voltage." },
   brake_engage_ms: { label: "Motor brake check: settle time", cat: "Motor controllers", unit: "ms", kind: "int", help: "At start-up, how long after the key line comes up before the brake lines are judged." },
-  brake_fault_ms:  { label: "Motor brake check: fault time", cat: "Motor controllers", unit: "ms", kind: "int", help: "At start-up, how long a brake line may read disconnected before the unit faults. 0 turns the check off." },
+  brake_fault_ms:  { label: "Motor brake check: fault time", cat: "Motor controllers", unit: "ms", kind: "int", help: "At start-up, how long a brake line may read disconnected before the unit faults. 0 turns the check off. Trax brushed controllers: their brake line reads high while released, so the check faults if a side reads released before the unit has driven." },
   relay_chk_ms:  { label: "Relay coil check", cat: "Motor controllers", unit: "ms", kind: "int", help: "A relay switched on with the e-stop loop closed must draw coil current within this time or the unit faults. 0 = report only." },
   estop_chk:     { label: "Monitor the e-stop loop", cat: "Motor controllers", unit: "", kind: "bool", help: "Off only on the bench, with no e-stop loop plugged in." },
-  estop_idle_high: { label: "E-stop line idles high", cat: "Motor controllers", unit: "", kind: "bool", help: "On = the controllers' e-stop input is held high when not asserted. Off = held low." },
-  thr_pin_min_mv:{ label: "Throttle floor at controller", cat: "Motor controllers", unit: "mV", kind: "int", help: "Held at each throttle pin whenever the controllers are enabled." },
-  thr_pin_max_mv:{ label: "Throttle full at controller", cat: "Motor controllers", unit: "mV", kind: "int", help: "The controllers' Pot 1 Max: a full command maps to this voltage at the pin." },
+  estop_idle_high: { label: "E-stop line idles high", cat: "Motor controllers", unit: "", kind: "bool", help: "On = the controllers' e-stop input is held high when not asserted. Off = held low. Curtis 1229 only: not used with Trax brushed controllers." },
+  thr_pin_min_mv:{ label: "Throttle floor at controller", cat: "Motor controllers", unit: "mV", kind: "int", help: "Held at each throttle pin whenever the controllers are enabled. Curtis 1229 only: not used with Trax brushed controllers." },
+  thr_pin_max_mv:{ label: "Throttle full at controller", cat: "Motor controllers", unit: "mV", kind: "int", help: "The controllers' Pot 1 Max: a full command maps to this voltage at the pin. Curtis 1229 only: not used with Trax brushed controllers." },
   ilim_kp_x100:  { label: "Current limiter: P gain", cat: "Motor controllers", unit: "", kind: "x100", help: "Fold-back per unit of overage, per 20 ms." },
   ilim_ki_x100:  { label: "Current limiter: I gain", cat: "Motor controllers", unit: "", kind: "x100", help: "Fold-back on the accumulated overage." },
   ilim_kd_x1000: { label: "Current limiter: D gain (x1000)", cat: "Motor controllers", unit: "", kind: "int", help: "Spike guard on a fast-rising current." },
@@ -287,8 +293,8 @@ export const SETTING_CATEGORIES = ["Control", "Drive", "Wheel speed", "Kar-Tech"
 // need the unit's power button and a power cycle, or only apply at the next start.
 export const SETTING_TOP = {
   title: "Machine setup: needs the unit's button and a restart",
-  note: "Radio remote type and phone control style: one press of the unit's power button to confirm, then switch the unit off and on. Controllers fitted / swapped: applied at the next start.",
-  keys: ["radio_src", "app_style", "mc_mask", "mc_swap"],
+  note: "Radio remote type, phone control style, motor controller type and outputs 1 / 2: one press of the unit's power button to confirm, then switch the unit off and on. Controllers fitted / swapped: applied at the next start.",
+  keys: ["radio_src", "app_style", "mc_type", "out1_src", "out2_src", "mc_mask", "mc_swap"],
 };
 for (let i = 0; i <= 10; i++) SETTINGS["thr_cal" + i] = { label: `Throttle pin at ${i * 10} % duty`, cat: "Calibration", unit: "mV", kind: "int", help: `Voltage measured at a controller's throttle pin with BENCH,throttle_a,${Math.round(i * 409.5)}. The firmware inverts this table so requested voltages are exact. One table serves both channels.` };
 
@@ -309,7 +315,41 @@ export function learnFault(code, name, warn) {
 }
 // Stored-fault row: title / text from the table, or from the firmware's own
 // name when this app version does not know the code (never "Unknown fault").
-const fltTitleText = (code, name) => { learnFault(code, name, code >= 32); return [faultTitle(code), faultText(code)]; };
+const fltTitleText = (code, name, detail) => {
+  learnFault(code, name, code >= 32);
+  if ((code === 54 || code === 55) && MC_REPORT[detail]) {
+    const side = code === 54 ? "A" : "B";
+    const [cause, check] = MC_REPORT[detail];
+    return [`Motor controller ${side}: ${cause}`, `${check} (code ${detail})`];
+  }
+  return [faultTitle(code), faultText(code)];
+};
+// Warnings 54 / 55 (Trax brushed controllers): detail = the controller's fault
+// blink code 1..17 (its src/app/blink.h) or the X2's own verdict 100..103
+// (x2_receive/src/core/mc_blink.h). [cause, what to check]
+export const MC_REPORT = {
+  1:  ["throttle signal low", "The controller reads no throttle signal: the throttle wire from the logic board (CN3.2 / CN101.2 to MC CN1.1) or its ground (CN3.6 to CN1.3) is open."],
+  2:  ["throttle signal high", "The throttle signal is above its range: the throttle wire is shorted to a supply."],
+  3:  ["throttle supply", "The controller's own throttle supply is out of range: a fault inside the controller."],
+  4:  ["brake pull-in", "The motor brake coil did not pull in: coil wire open or shorted at the controller's CN21."],
+  5:  ["brake hold", "The motor brake coil current left its window while driving: check the coil wiring and connector."],
+  6:  ["brake current with the coil off", "Current flows in the brake coil while it is off: a coil wire touching +."],
+  7:  ["pack undervoltage", "The battery pack fell below its cutoff: charge the batteries."],
+  8:  ["overcurrent", "The hardware current trip fired: motor or motor wiring shorted, or the motor stalled."],
+  9:  ["bridge break", "The power stage was shut down by its hardware break: a fault inside the controller."],
+  10: ["power chain lost", "The controller's power chain fell with its e-stop closed: a fault inside the controller."],
+  11: ["arm timeout", "The controller's power chain did not come up: a fault inside the controller."],
+  12: ["chain stuck high", "The controller's power chain stayed up when it should be down: a fault inside the controller."],
+  13: ["reference mismatch", "The controller's voltage reference failed its check at start-up: replace the controller."],
+  14: ["ADC overrun", "The controller's measurements stopped: a firmware or hardware fault in the controller."],
+  15: ["break self-test", "The controller's shut-down path failed its start-up test: replace the controller."],
+  16: ["trip self-test", "The controller's current trip failed its start-up test: replace the controller."],
+  17: ["other fault", "A controller fault this app does not name: read the controller's log over its USB port."],
+  100: ["no answer", "Its ready line (J20) stayed released with no blink code: the J20 wire is open, its logic feed (CN3.9 / CN101.9 to MC CN1.6) is off, or the controller is dead."],
+  101: ["J20 wire shorted", "Its ready line (J20) was low from key-on, before the controller could be ready: the J20 wire is shorted to B-."],
+  102: ["blink code not readable", "Pulses on J20, but no readable code: check the J20 wire and connector for an intermittent contact."],
+  103: ["J20 level wrong", "Its ready line (J20) sat between high and low: a leak or a wrong pull-up on that wire."],
+};
 export function faultName(code)  { return f(code)[0]; }
 export function faultTitle(code) { return f(code)[1]; }
 export function faultText(code)  { return f(code)[2]; }
@@ -369,7 +409,7 @@ export function parseLine(line) {
         return { kind: "evt", data: d };
       }
       case "CFG": return { kind: "cfg", data: { key: p[1], value: Number(p[2]) } };
-      case "FLT": { const [title, text] = fltTitleText(+p[2], p[3]);
+      case "FLT": { const [title, text] = fltTitleText(+p[2], p[3], +p[7]);
         return { kind: "flt", data: { i: +p[1], code: +p[2], name: p[3], boot: +p[4], uptime: +p[5],
                                        vpack: +p[6], detail: +p[7], title, text } }; }
       case "FDEF": learnFault(+p[1], p[2], p[3] === "1"); return { kind: "fdef", data: { code: +p[1], name: p[2], warn: p[3] === "1" } };

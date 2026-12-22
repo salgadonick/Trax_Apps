@@ -40,6 +40,8 @@ export const TLM_FIELDS = [
   ["v_tb",    "f",   "Trailer brake supply",    "V",  "Trailer"],
   ["v_aux",   "f",   "14 V aux supply",         "V",  "Trailer"],
   ["tb_st",   "int", "Trailer detected",        "",   "Trailer"],
+  // Appended 2026-12-22 (trailer-brake assist). -1 = the controller does not report one.
+  ["brk_req", "int", "Regen allowance in use",  "%",  "Trailer"],
 ];
 export const TLM_REQUIRED = 26;   // fields every v1 firmware sends; the rest read as null when absent
 export const TRAILER_NAMES = ["unknown", "none", "connected", "open circuit"];
@@ -98,6 +100,7 @@ export const FAULTS = {
   43: ["REMOTE_LINK_IDLE", "Remote control ended", "The phone link dropped while the unit was at rest. The tiller is back in control; request control again when ready.", true],
   44: ["TEMP_SENSOR_LOST", "Temperature sensor not answering", "The power-board temperature sensor stopped answering. The unit keeps running without over-temperature protection; have it checked.", true],
   45: ["MOTOR_CURRENT_LIMITED", "Motor current limited", "The motor current reached the limit, so the unit is holding the throttle down. Ease off, or lighten the load.", true],
+  54: ["MC_REPORT", "Motor controller reported a fault", "The Trax motor controller said why it stopped (the number is its fault code; 100 and up mean it gave no answer). Check the wiring it points to, then restart.", true],
 };
 
 // key -> {label, cat, unit, kind, help, enum?|values?}   kind: int | bool | enum | enumv | x10 | x100 | mv
@@ -109,9 +112,13 @@ export const SETTINGS = {
   tb_full_ms:   { label: "Trailer brake full-apply time", cat: "Trailer", unit: "ms", kind: "int", help: "How long the trailer brake holds at the full-apply duty when the motor brake engages, before dropping to the hold duty." },
   tb_full_pct:  { label: "Trailer brake full-apply duty", cat: "Trailer", unit: "%", kind: "int", help: "Duty applied for the full-apply time." },
   tb_hold_pct:  { label: "Trailer brake hold duty", cat: "Trailer", unit: "%", kind: "int", help: "Duty held after the full-apply time while the motor brake stays engaged." },
+  tb_assist:    { label: "Trailer brake assist", cat: "Trailer", unit: "", kind: "int", help: "0 = off. 1 to 10 with a Trax brushed motor controller: how much of the slowing the trailer brakes take from regen. 1 = regen does the work and the trailer brakes only help when regen runs out (a grade, a heavy trailer); 10 = the trailer brakes do the work. Always a smooth ramp. A cold unit leans on the trailer brakes at every level." },
+  tb_assist_rate: { label: "Trailer brake assist: fastest ramp", cat: "Trailer", unit: "%/s", kind: "int", help: "The fastest the assist moves the trailer-brake duty, in % per second. Lower is gentler and slower to take the load." },
   brake_engage_ms: { label: "Motor brake check: settle time", cat: "Motor controller", unit: "ms", kind: "int", help: "At start-up, how long after the key line comes up before the brake line is judged. The brake-connected check only runs during start-up." },
   brake_fault_ms:  { label: "Motor brake check: fault time", cat: "Motor controller", unit: "ms", kind: "int", help: "At start-up, how long the brake line may read disconnected before the unit faults. Not checked while running. 0 turns the check off." },
   mc_decel_ms:  { label: "Motor controller decel ramp", cat: "Trailer", unit: "ms", kind: "int", help: "The Curtis decel setting: time for its speed command to fall from 100 % to 0 (1000 on the GSE8000 program). The trailer brake ramps up in step with it when the throttle is released to zero; a partial release never brakes." },
+  mc_type:      { label: "Motor controller type", cat: "Motor controller", unit: "", kind: "int", help: "0 = Curtis 1229, 1 = Trax brushed controller. Changed at the unit's USB port only; the unit must be switched off and on afterwards." },
+  bmc_slow_pct: { label: "Slow mode speed (Trax controller)", cat: "Motor controller", unit: "%", kind: "int", help: "Trax brushed controller only: the speed cap while the speed switch is on slow." },
   ilim_kp_x100:  { label: "Current limiter: P gain", cat: "Motor controller", unit: "", kind: "x100", help: "Fold-back per unit of overage (current over the limit, as a fraction of the limit), per 20 ms. 0.80 as proven on the dolly." },
   ilim_ki_x100:  { label: "Current limiter: I gain", cat: "Motor controller", unit: "", kind: "x100", help: "Fold-back on the accumulated overage; holds the current exactly at the limit. 0.10 by default." },
   ilim_kd_x1000: { label: "Current limiter: D gain (x1000)", cat: "Motor controller", unit: "", kind: "int", help: "Spike guard: acts on a current rising faster than 300 A/s, before the limit is reached. 10 = 0.010." },
