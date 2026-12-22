@@ -74,6 +74,11 @@ if (!Element.prototype.replaceChildren) Element.prototype.replaceChildren = func
     </div>
   </section>
 
+  <section id="trailer-note" class="alert ok" data-dash="gse" data-keep-hidden hidden>
+    <div class="alert-title" id="trailer-note-title"></div>
+    <div class="alert-text" id="trailer-note-text"></div>
+  </section>
+
   <section class="grid" data-dash="gse">
     <div class="card">
       <div class="card-h">Battery <span class="muted small" id="batt-type"></span></div>
@@ -314,6 +319,8 @@ if (!Element.prototype.replaceChildren) Element.prototype.replaceChildren = func
         <button class="btn small ghost sim" data-s="failbatt">Weak battery (droop)</button>
         <button class="btn small ghost sim" data-s="pairing">BLE pairing window</button>
         <button class="btn small ghost sim" data-s="charging">Charger on/off</button>
+        <button class="btn small ghost sim" data-s="trailer">Trailer plug/unplug</button>
+        <button class="btn small ghost sim" data-s="breakaway">Trailer lost while driving</button>
         <button class="btn small ghost sim" data-s="notaps">Taps unconnected</button>
         <button class="btn small ghost sim" data-s="press">Tiller button press</button>
         <button class="btn small ghost sim" data-s="local">Local input</button>

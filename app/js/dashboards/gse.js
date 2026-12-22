@@ -207,6 +207,20 @@ export function render(d) {
   const tst = d.tb_st || 0;
   $("trailer-row").hidden = tst === 0;
   if (tst) { $("trailer").textContent = ctx.proto.TRAILER_NAMES[tst] || "—"; $("trailer").className = tst === 3 ? "bad" : ""; }
+  // Trailer notice (operator view): connected, or was connected and is not drawing any more.
+  const note = $("trailer-note");
+  note.hidden = !(tst === 2 || tst === 3);
+  if (tst === 2) {
+    note.className = "alert ok";
+    $("trailer-note-title").textContent = "Trailer connected";
+    $("trailer-note-text").textContent = cfg.tb_breakaway === 0
+      ? "Trailer brakes detected."
+      : "Trailer brakes detected. If they stop drawing current while the unit is moving, the unit stops.";
+  } else if (tst === 3) {
+    note.className = "alert warn";
+    $("trailer-note-title").textContent = "Trailer brakes disconnected";
+    $("trailer-note-text").textContent = "A trailer was connected and its brakes are no longer drawing current. Check the trailer plug.";
+  }
   const hasTemp = d.temp !== null && d.temp > -90;
   $("temp-row").hidden = !hasTemp;
   if (hasTemp) $("temp").textContent = `${d.temp.toFixed(0)} °C`;

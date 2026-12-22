@@ -49,6 +49,7 @@ html, body { margin: 0; background: var(--bg); color: var(--ink);
 
 .alert { border-radius: 12px; padding: 12px 14px; margin-block: 0 12px; background: var(--bad-bg); border-left: 5px solid var(--bad); }
 .alert.warn { background: var(--warn-bg); border-left-color: var(--warn); }
+.alert.ok { background: var(--ok-bg); border-left-color: var(--ok); }
 .alert-title { font-weight: 600; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 12px; }
